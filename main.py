@@ -85,12 +85,8 @@ ENV_FILE = (
 # ============================================================
 # 自动读取 .env
 #
-# .env 示例：
-#
-# ALPACA_API_KEY=你的 Alpaca API Key
-# ALPACA_SECRET_KEY=你的 Alpaca Secret Key
-# BRAIN_USERNAME=你的 Brain 邮箱
-# BRAIN_PASSWORD=你的 Brain 密码
+# Railway 云端部署时，会优先读取 Railway Variables。
+# 本地运行时，会读取项目根目录中的 .env。
 #
 # 不要将 .env 上传到 GitHub。
 # ============================================================
@@ -104,8 +100,8 @@ load_dotenv(
 # ============================================================
 # Brain 凭证
 #
-# 仅从 .env 或系统环境变量读取。
-# Python 文件中不再保留真实账号和密码。
+# 仅从 .env 或 Railway Variables 读取。
+# Python 文件中不保存真实账号和密码。
 # ============================================================
 
 BRAIN_USERNAME = os.getenv(
@@ -138,15 +134,13 @@ AUTO_MUTATOR_RECOMMEND_LIMIT = 2
 # 候选扫描器：每 300 秒扫描一次
 CANDIDATE_SCANNER_INTERVAL_SECONDS = 300
 
-# 统一 simulation 队列：
 # 最多每 90 秒向 Brain 送入一个 simulation
 DISPATCH_INTERVAL_SECONDS = 90
 
-# 遇到 429 或服务异常后，最多重试 4 次
+# 遇到 Brain 429 或服务异常后，最多重试 4 次
 MAX_DISPATCH_RETRIES = 4
 
-# 历史分钟线补漏：
-# 启动后延迟 12 秒执行第一次补漏
+# 首次历史分钟线补漏：启动后延迟 12 秒执行
 INITIAL_BACKFILL_DELAY_SECONDS = 12
 
 # 程序持续运行时，每 6 小时自动补漏一次
@@ -360,7 +354,7 @@ class BrainClient:
             )
 
             self.last_detail = (
-                "请在项目根目录的 .env 中填写 "
+                "请在本地 .env 或 Railway Variables 中填写 "
                 "BRAIN_USERNAME 和 BRAIN_PASSWORD，"
                 "然后重新启动程序。"
             )
@@ -1004,7 +998,7 @@ auto_mutator_enabled = False
 
 
 # ============================================================
-# 锁
+# 锁与系统状态
 # ============================================================
 
 factory_run_lock = (
@@ -2337,17 +2331,30 @@ def run_auto_mutator():
 
 # ============================================================
 # signal_store 接入
+#
+# 注意：
+# signal_store.py 中实际函数名称为：
+#
+# configure_providers(
+#     get_snapshot,
+#     get_summary=None,
+#     get_status=None
+# )
+#
+# save_signal_snapshot()
+# load_history()
+# get_symbol_history()
 # ============================================================
 
 def configure_signal_store():
     signal_store.configure_providers(
-        snapshot_provider=
+        get_snapshot=
             market_signal.get_signal_snapshot,
 
-        summary_provider=
+        get_summary=
             market_signal.get_signal_summary,
 
-        status_provider=
+        get_status=
             market_signal.get_signal_engine_status
     )
 
@@ -2364,7 +2371,10 @@ def start_signal_store_engine():
     try:
         configure_signal_store()
 
-        return signal_store.start_signal_store()
+        return (
+            signal_store
+            .start_signal_store()
+        )
 
     except Exception as exc:
         print(
@@ -2390,7 +2400,10 @@ def start_signal_store_engine():
 
 def stop_signal_store_engine():
     try:
-        return signal_store.stop_signal_store()
+        return (
+            signal_store
+            .stop_signal_store()
+        )
 
     except Exception as exc:
         return {
@@ -2411,7 +2424,10 @@ def save_signal_store_snapshot():
     try:
         configure_signal_store()
 
-        return signal_store.save_snapshot()
+        return (
+            signal_store
+            .save_signal_snapshot()
+        )
 
     except Exception as exc:
         return {
@@ -2430,7 +2446,10 @@ def save_signal_store_snapshot():
 
 def get_signal_store_status():
     try:
-        return signal_store.get_store_status()
+        return (
+            signal_store
+            .get_store_status()
+        )
 
     except Exception as exc:
         return {
@@ -2579,7 +2598,7 @@ scheduler.add_job(
 # ============================================================
 # 系统统一启动
 #
-# 仅启动 main.py 即可。
+# 本地与 Railway 均只需要启动 main.py。
 # 不需要单独启动其他模块。
 # ============================================================
 
@@ -3234,7 +3253,7 @@ def signal_store_recent(
     )
 
     return JSONResponse(
-        signal_store.get_recent_snapshots(
+        signal_store.load_history(
             limit=
                 clean_limit
         )
@@ -3880,7 +3899,11 @@ def mutation_status():
 
 
 # ============================================================
-# 启动
+# 本地启动
+#
+# Railway 使用：
+#
+# uvicorn main:app --host 0.0.0.0 --port $PORT
 # ============================================================
 
 if __name__ == "__main__":

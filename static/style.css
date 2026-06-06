@@ -529,6 +529,87 @@ button.purple{
 
 
 /* ==========================================================
+   输入框与查询区域
+   ========================================================== */
+
+.query-row{
+    display:
+        flex;
+
+    align-items:
+        center;
+
+    flex-wrap:
+        wrap;
+
+    gap:
+        10px;
+
+    margin-bottom:
+        14px;
+}
+
+
+.query-row input{
+    width:
+        280px;
+
+    max-width:
+        100%;
+
+    padding:
+        10px
+        12px;
+
+    border:
+        1px solid
+        var(
+            --border
+        );
+
+    border-radius:
+        9px;
+
+    background:
+        #ffffff;
+
+    color:
+        var(
+            --text
+        );
+
+    font-size:
+        14px;
+
+    outline:
+        none;
+}
+
+
+.query-row input:focus{
+    border-color:
+        var(
+            --blue
+        );
+
+    box-shadow:
+        0 0 0 3px
+        rgba(
+            37,
+            99,
+            235,
+            0.10
+        );
+}
+
+
+.query-row button{
+    margin-bottom:
+        0;
+}
+
+
+/* ==========================================================
    模块运行状态
    ========================================================== */
 
@@ -900,5 +981,15 @@ td.expr{
     .cards{
         grid-template-columns:
             1fr;
+    }
+
+    .query-row{
+        align-items:
+            stretch;
+    }
+
+    .query-row input{
+        width:
+            100%;
     }
 }

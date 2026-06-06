@@ -71,6 +71,12 @@ function showView(
             "active"
         )
     }
+
+    if(
+        name === "history"
+    ){
+        loadHistoryDashboard()
+    }
 }
 
 
@@ -157,23 +163,23 @@ function friendlyTime(
 
 
 function friendlyError(
-    streamError,
-    historyError
+    firstError,
+    secondError
 ){
-    const streamOk =
-        !streamError
+    const firstOk =
+        !firstError
         ||
-        streamError === "--"
+        firstError === "--"
 
-    const historyOk =
-        !historyError
+    const secondOk =
+        !secondError
         ||
-        historyError === "--"
+        secondError === "--"
 
     if(
-        streamOk
+        firstOk
         &&
-        historyOk
+        secondOk
     ){
         return "暂无异常"
     }
@@ -181,18 +187,18 @@ function friendlyError(
     const messages = []
 
     if(
-        !historyOk
+        !firstOk
     ){
         messages.push(
-            `历史行情：${historyError}`
+            firstError
         )
     }
 
     if(
-        !streamOk
+        !secondOk
     ){
         messages.push(
-            `实时行情：${streamError}`
+            secondError
         )
     }
 
@@ -266,6 +272,51 @@ function categoryClass(
     }
 
     return "red"
+}
+
+
+function normalizeRows(
+    data
+){
+    if(
+        Array.isArray(
+            data
+        )
+    ){
+        return data
+    }
+
+    if(
+        data
+        &&
+        Array.isArray(
+            data.rows
+        )
+    ){
+        return data.rows
+    }
+
+    if(
+        data
+        &&
+        Array.isArray(
+            data.snapshots
+        )
+    ){
+        return data.snapshots
+    }
+
+    if(
+        data
+        &&
+        Array.isArray(
+            data.history
+        )
+    ){
+        return data.history
+    }
+
+    return []
 }
 
 
@@ -559,6 +610,8 @@ async function refreshMarketData(){
     await loadSignals()
 
     await loadSystemStatus()
+
+    await loadHistoryDashboard()
 }
 
 
@@ -572,6 +625,8 @@ async function startSignalEngine(){
     )
 
     await loadSignals()
+
+    await loadHistoryDashboard()
 }
 
 
@@ -604,6 +659,56 @@ async function refreshSignals(){
     await loadSignals()
 
     await loadSystemStatus()
+
+    await loadHistoryDashboard()
+}
+
+
+/* ==========================================================
+   按钮操作：历史数据
+   ========================================================== */
+
+async function runHistoryBackfillNow(){
+    const data =
+        await fetchJson(
+            "/api/history-backfill/run-now",
+
+            {
+                method:
+                    "POST"
+            }
+        )
+
+    alert(
+        data.message
+        ||
+        "历史补漏任务已经提交"
+    )
+
+    await loadHistoryBackfillStatus()
+}
+
+
+async function saveSignalSnapshotNow(){
+    const data =
+        await fetchJson(
+            "/api/signal-store/save-now",
+
+            {
+                method:
+                    "POST"
+            }
+        )
+
+    alert(
+        data.message
+        ||
+        "信号快照保存请求已完成"
+    )
+
+    await loadSignalStoreStatus()
+
+    await loadRecentSignalHistory()
 }
 
 
@@ -1298,6 +1403,667 @@ async function loadSignals(){
             `
         }
     )
+}
+
+
+/* ==========================================================
+   加载历史分钟线补漏状态
+   ========================================================== */
+
+async function loadHistoryBackfillStatus(){
+    const data =
+        await fetchJson(
+            "/api/history-backfill/status"
+        )
+
+    const status =
+        data.status
+        ||
+        {}
+
+    const historyBackfillRunning =
+        document.getElementById(
+            "historyBackfillRunning"
+        )
+
+    const historyBackfillLastSuccess =
+        document.getElementById(
+            "historyBackfillLastSuccess"
+        )
+
+    const historyBackfillFetchedRows =
+        document.getElementById(
+            "historyBackfillFetchedRows"
+        )
+
+    const historyBackfillSavedRows =
+        document.getElementById(
+            "historyBackfillSavedRows"
+        )
+
+    const historyBackfillMessage =
+        document.getElementById(
+            "historyBackfillMessage"
+        )
+
+    const historyBackfillAttempt =
+        document.getElementById(
+            "historyBackfillAttempt"
+        )
+
+    const historyBackfillWindow =
+        document.getElementById(
+            "historyBackfillWindow"
+        )
+
+    const historyBackfillSymbols =
+        document.getElementById(
+            "historyBackfillSymbols"
+        )
+
+    const historyBackfillFiles =
+        document.getElementById(
+            "historyBackfillFiles"
+        )
+
+    const historyBackfillError =
+        document.getElementById(
+            "historyBackfillError"
+        )
+
+    if(
+        historyBackfillRunning
+    ){
+        historyBackfillRunning.innerText =
+            status.running
+
+                ? "执行中"
+
+                : "空闲"
+    }
+
+    if(
+        historyBackfillLastSuccess
+    ){
+        historyBackfillLastSuccess.innerText =
+            friendlyTime(
+                status.last_success,
+
+                "尚未成功执行"
+            )
+    }
+
+    if(
+        historyBackfillFetchedRows
+    ){
+        historyBackfillFetchedRows.innerText =
+            status.last_fetched_rows
+            ||
+            0
+    }
+
+    if(
+        historyBackfillSavedRows
+    ){
+        historyBackfillSavedRows.innerText =
+            status.last_saved_rows
+            ||
+            0
+    }
+
+    if(
+        historyBackfillMessage
+    ){
+        historyBackfillMessage.innerText =
+            (
+                "状态："
+                +
+                (
+                    status.last_message
+                    ||
+                    "--"
+                )
+            )
+    }
+
+    if(
+        historyBackfillAttempt
+    ){
+        historyBackfillAttempt.innerText =
+            (
+                "最近执行："
+                +
+                friendlyTime(
+                    status.last_attempt,
+
+                    "尚未执行"
+                )
+            )
+    }
+
+    if(
+        historyBackfillWindow
+    ){
+        historyBackfillWindow.innerText =
+            (
+                "补漏区间："
+                +
+                friendlyTime(
+                    status.last_start,
+
+                    "--"
+                )
+                +
+                " → "
+                +
+                friendlyTime(
+                    status.last_end,
+
+                    "--"
+                )
+            )
+    }
+
+    if(
+        historyBackfillSymbols
+    ){
+        historyBackfillSymbols.innerText =
+            (
+                "扫描股票数："
+                +
+                String(
+                    status.last_symbol_count
+                    ||
+                    0
+                )
+            )
+    }
+
+    if(
+        historyBackfillFiles
+    ){
+        historyBackfillFiles.innerText =
+            (
+                "更新文件数："
+                +
+                String(
+                    status.last_files_updated
+                    ||
+                    0
+                )
+            )
+    }
+
+    if(
+        historyBackfillError
+    ){
+        historyBackfillError.innerText =
+            (
+                "最近错误："
+                +
+                (
+                    !status.last_error
+                    ||
+                    status.last_error === "--"
+
+                        ? "暂无异常"
+
+                        : status.last_error
+                )
+            )
+    }
+}
+
+
+/* ==========================================================
+   加载市场信号快照存储状态
+   ========================================================== */
+
+async function loadSignalStoreStatus(){
+    const data =
+        await fetchJson(
+            "/api/signal-store/status"
+        )
+
+    const status =
+        data.status
+        ||
+        {}
+
+    const signalStoreState =
+        document.getElementById(
+            "signalStoreState"
+        )
+
+    const signalStoreLastSaved =
+        document.getElementById(
+            "signalStoreLastSaved"
+        )
+
+    const signalStoreTotalSnapshots =
+        document.getElementById(
+            "signalStoreTotalSnapshots"
+        )
+
+    const signalStoreTotalRows =
+        document.getElementById(
+            "signalStoreTotalRows"
+        )
+
+    const signalStoreMessage =
+        document.getElementById(
+            "signalStoreMessage"
+        )
+
+    const signalStoreInterval =
+        document.getElementById(
+            "signalStoreInterval"
+        )
+
+    const signalStoreLatestRows =
+        document.getElementById(
+            "signalStoreLatestRows"
+        )
+
+    const signalStoreLatestFile =
+        document.getElementById(
+            "signalStoreLatestFile"
+        )
+
+    const signalStoreError =
+        document.getElementById(
+            "signalStoreError"
+        )
+
+    if(
+        signalStoreState
+    ){
+        signalStoreState.innerText =
+            status.started
+
+                ? "运行中"
+
+                : "已暂停"
+    }
+
+    if(
+        signalStoreLastSaved
+    ){
+        signalStoreLastSaved.innerText =
+            friendlyTime(
+                status.last_saved_at,
+
+                "尚未保存"
+            )
+    }
+
+    if(
+        signalStoreTotalSnapshots
+    ){
+        signalStoreTotalSnapshots.innerText =
+            status.total_snapshots
+            ||
+            0
+    }
+
+    if(
+        signalStoreTotalRows
+    ){
+        signalStoreTotalRows.innerText =
+            status.total_rows
+            ||
+            0
+    }
+
+    if(
+        signalStoreMessage
+    ){
+        signalStoreMessage.innerText =
+            (
+                "状态："
+                +
+                (
+                    status.last_message
+                    ||
+                    "--"
+                )
+            )
+    }
+
+    if(
+        signalStoreInterval
+    ){
+        signalStoreInterval.innerText =
+            (
+                "自动保存频率："
+                +
+                String(
+                    status.interval_seconds
+                    ||
+                    "--"
+                )
+                +
+                " 秒"
+            )
+    }
+
+    if(
+        signalStoreLatestRows
+    ){
+        signalStoreLatestRows.innerText =
+            (
+                "最近保存标的数："
+                +
+                String(
+                    status.latest_row_count
+                    ||
+                    0
+                )
+            )
+    }
+
+    if(
+        signalStoreLatestFile
+    ){
+        signalStoreLatestFile.innerText =
+            (
+                "最近历史文件："
+                +
+                (
+                    status.latest_file
+                    ||
+                    "--"
+                )
+            )
+    }
+
+    if(
+        signalStoreError
+    ){
+        signalStoreError.innerText =
+            (
+                "最近错误："
+                +
+                (
+                    !status.last_error
+                    ||
+                    status.last_error === "--"
+
+                        ? "暂无异常"
+
+                        : status.last_error
+                )
+            )
+    }
+}
+
+
+/* ==========================================================
+   加载最近信号历史快照
+   ========================================================== */
+
+async function loadRecentSignalHistory(){
+    const data =
+        await fetchJson(
+            "/api/signal-store/recent?limit=30"
+        )
+
+    const rows =
+        normalizeRows(
+            data
+        )
+
+    const table =
+        document.getElementById(
+            "recentHistoryTable"
+        )
+
+    if(
+        !table
+    ){
+        return
+    }
+
+    table.innerHTML = ""
+
+    if(
+        rows.length === 0
+    ){
+        table.innerHTML = `
+            <tr>
+                <td colspan="7">
+                    暂无历史快照
+                </td>
+            </tr>
+        `
+
+        return
+    }
+
+    rows
+        .slice()
+        .reverse()
+        .forEach(
+            item => {
+                const summary =
+                    item.summary
+                    ||
+                    {}
+
+                table.innerHTML += `
+                    <tr>
+
+                        <td>
+                            ${esc(item.saved_at || "--")}
+                        </td>
+
+                        <td>
+                            ${esc(item.row_count ?? 0)}
+                        </td>
+
+                        <td>
+                            ${esc(summary.strong_count ?? 0)}
+                        </td>
+
+                        <td>
+                            ${esc(summary.weak_count ?? 0)}
+                        </td>
+
+                        <td>
+                            ${esc(summary.volatile_count ?? 0)}
+                        </td>
+
+                        <td>
+                            ${esc(summary.near_high_count ?? 0)}
+                        </td>
+
+                        <td>
+                            ${esc(summary.near_low_count ?? 0)}
+                        </td>
+
+                    </tr>
+                `
+            }
+        )
+}
+
+
+/* ==========================================================
+   加载指定股票信号历史
+   ========================================================== */
+
+async function loadSymbolSignalHistory(){
+    const input =
+        document.getElementById(
+            "historySymbolInput"
+        )
+
+    const summary =
+        document.getElementById(
+            "symbolHistorySummary"
+        )
+
+    const table =
+        document.getElementById(
+            "symbolHistoryTable"
+        )
+
+    if(
+        !input
+        ||
+        !table
+    ){
+        return
+    }
+
+    const symbol =
+        String(
+            input.value
+            ||
+            ""
+        )
+            .trim()
+            .toUpperCase()
+
+    if(
+        !symbol
+    ){
+        alert(
+            "请输入股票代码"
+        )
+
+        return
+    }
+
+    const data =
+        await fetchJson(
+            "/api/signal-store/symbol/"
+            +
+            encodeURIComponent(
+                symbol
+            )
+            +
+            "?limit=200"
+        )
+
+    const rows =
+        normalizeRows(
+            data
+        )
+
+    table.innerHTML = ""
+
+    if(
+        summary
+    ){
+        summary.innerText =
+            (
+                `${symbol}：`
+                +
+                `共读取 ${rows.length} 条历史记录`
+            )
+    }
+
+    if(
+        rows.length === 0
+    ){
+        table.innerHTML = `
+            <tr>
+                <td colspan="10">
+                    暂无 ${esc(symbol)} 的历史信号记录
+                </td>
+            </tr>
+        `
+
+        return
+    }
+
+    rows
+        .slice()
+        .reverse()
+        .forEach(
+            item => {
+                const changeClass =
+                    Number(
+                        item.change_pct
+                    ) >= 0
+
+                        ? "green-text"
+
+                        : "red-text"
+
+                table.innerHTML += `
+                    <tr>
+
+                        <td>
+                            ${esc(item.saved_at || "--")}
+                        </td>
+
+                        <td>
+                            <strong>
+                                ${esc(item.symbol || symbol)}
+                            </strong>
+                        </td>
+
+                        <td>
+                            ${esc(item.price ?? "--")}
+                        </td>
+
+                        <td class="${changeClass}">
+                            ${esc(item.change_pct ?? "--")}%
+                        </td>
+
+                        <td>
+                            <span
+                                class="badge ${signalBadgeClass(item.direction)}"
+                            >
+                                ${esc(item.direction || "--")}
+                            </span>
+                        </td>
+
+                        <td>
+                            <span
+                                class="badge ${riskBadgeClass(item.risk)}"
+                            >
+                                ${esc(item.risk || "--")}
+                            </span>
+                        </td>
+
+                        <td>
+                            ${esc(item.signal || "--")}
+                        </td>
+
+                        <td>
+                            ${esc(item.short_momentum_pct ?? "--")}%
+                        </td>
+
+                        <td>
+                            ${esc(item.volume_ratio ?? "--")}
+                        </td>
+
+                        <td>
+                            <strong>
+                                ${esc(item.score ?? "--")}
+                            </strong>
+                        </td>
+
+                    </tr>
+                `
+            }
+        )
+}
+
+
+/* ==========================================================
+   加载完整历史数据页面
+   ========================================================== */
+
+async function loadHistoryDashboard(){
+    await loadHistoryBackfillStatus()
+
+    await loadSignalStoreStatus()
+
+    await loadRecentSignalHistory()
 }
 
 
@@ -2171,6 +2937,8 @@ async function initializeDashboard(){
     await loadMarketData()
 
     await loadSignals()
+
+    await loadHistoryDashboard()
 }
 
 
@@ -2208,6 +2976,21 @@ window.addEventListener(
         setInterval(
             loadMutations,
             15000
+        )
+
+        setInterval(
+            loadHistoryBackfillStatus,
+            15000
+        )
+
+        setInterval(
+            loadSignalStoreStatus,
+            15000
+        )
+
+        setInterval(
+            loadRecentSignalHistory,
+            60000
         )
     }
 )

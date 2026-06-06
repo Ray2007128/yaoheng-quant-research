@@ -81,6 +81,13 @@
 
             <div
                 class="menu-item"
+                onclick="showView('history', this)"
+            >
+                历史数据
+            </div>
+
+            <div
+                class="menu-item"
                 onclick="showView('generator', this)"
             >
                 Alpha 生成器
@@ -820,6 +827,369 @@
                     </thead>
 
                     <tbody id="signalTable">
+                    </tbody>
+
+                </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- 历史数据 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-history"
+            class="view"
+        >
+
+            <section class="cards">
+
+                <div class="card">
+
+                    <p>
+                        补漏任务
+                    </p>
+
+                    <h2
+                        id="historyBackfillRunning"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        最近补漏成功
+                    </p>
+
+                    <h2
+                        id="historyBackfillLastSuccess"
+                        class="small-card-value"
+                    >
+                        --
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        最近拉取分钟线
+                    </p>
+
+                    <h2 id="historyBackfillFetchedRows">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        最近新增保存
+                    </p>
+
+                    <h2 id="historyBackfillSavedRows">
+                        0
+                    </h2>
+
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+
+                    <p>
+                        信号存储模块
+                    </p>
+
+                    <h2
+                        id="signalStoreState"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        最近保存快照
+                    </p>
+
+                    <h2
+                        id="signalStoreLastSaved"
+                        class="small-card-value"
+                    >
+                        --
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        累计信号快照
+                    </p>
+
+                    <h2 id="signalStoreTotalSnapshots">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        累计信号记录
+                    </p>
+
+                    <h2 id="signalStoreTotalRows">
+                        0
+                    </h2>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    历史分钟线自动补漏
+                </h2>
+
+                <p id="historyBackfillMessage">
+                    状态：--
+                </p>
+
+                <p id="historyBackfillAttempt">
+                    最近执行：--
+                </p>
+
+                <p id="historyBackfillWindow">
+                    补漏区间：--
+                </p>
+
+                <p id="historyBackfillSymbols">
+                    扫描股票数：--
+                </p>
+
+                <p id="historyBackfillFiles">
+                    更新文件数：--
+                </p>
+
+                <p id="historyBackfillError">
+                    最近错误：暂无异常
+                </p>
+
+                <button
+                    class="purple"
+                    onclick="runHistoryBackfillNow()"
+                >
+                    立即执行补漏
+                </button>
+
+                <button
+                    class="gray"
+                    onclick="loadHistoryDashboard()"
+                >
+                    刷新历史状态
+                </button>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    市场信号快照存储
+                </h2>
+
+                <p id="signalStoreMessage">
+                    状态：--
+                </p>
+
+                <p id="signalStoreInterval">
+                    自动保存频率：--
+                </p>
+
+                <p id="signalStoreLatestRows">
+                    最近保存标的数：--
+                </p>
+
+                <p id="signalStoreLatestFile">
+                    最近历史文件：--
+                </p>
+
+                <p id="signalStoreError">
+                    最近错误：暂无异常
+                </p>
+
+                <button
+                    class="purple"
+                    onclick="saveSignalSnapshotNow()"
+                >
+                    立即保存快照
+                </button>
+
+                <button
+                    class="gray"
+                    onclick="loadRecentSignalHistory()"
+                >
+                    刷新最近快照
+                </button>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    最近信号快照
+                </h2>
+
+                <table>
+
+                    <thead>
+
+                        <tr>
+
+                            <th>
+                                保存时间
+                            </th>
+
+                            <th>
+                                标的数量
+                            </th>
+
+                            <th>
+                                强势
+                            </th>
+
+                            <th>
+                                弱势
+                            </th>
+
+                            <th>
+                                高波动
+                            </th>
+
+                            <th>
+                                接近高点
+                            </th>
+
+                            <th>
+                                接近低点
+                            </th>
+
+                        </tr>
+
+                    </thead>
+
+                    <tbody id="recentHistoryTable">
+                    </tbody>
+
+                </table>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    单只股票信号历史
+                </h2>
+
+                <div class="query-row">
+
+                    <input
+                        id="historySymbolInput"
+                        type="text"
+                        value="NVDA"
+                        placeholder="输入股票代码，例如 NVDA"
+                    >
+
+                    <button
+                        class="gray"
+                        onclick="loadSymbolSignalHistory()"
+                    >
+                        查询历史
+                    </button>
+
+                </div>
+
+                <p id="symbolHistorySummary">
+                    尚未查询
+                </p>
+
+                <table>
+
+                    <thead>
+
+                        <tr>
+
+                            <th>
+                                保存时间
+                            </th>
+
+                            <th>
+                                Symbol
+                            </th>
+
+                            <th>
+                                最新价
+                            </th>
+
+                            <th>
+                                涨跌幅
+                            </th>
+
+                            <th>
+                                方向
+                            </th>
+
+                            <th>
+                                风险
+                            </th>
+
+                            <th>
+                                信号
+                            </th>
+
+                            <th>
+                                短周期动量
+                            </th>
+
+                            <th>
+                                量比
+                            </th>
+
+                            <th>
+                                评分
+                            </th>
+
+                        </tr>
+
+                    </thead>
+
+                    <tbody id="symbolHistoryTable">
                     </tbody>
 
                 </table>
