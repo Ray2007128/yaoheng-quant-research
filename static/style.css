@@ -1,0 +1,904 @@
+/* ==========================================================
+   曜衡 AI 投研台
+   Dashboard 样式文件
+   ========================================================== */
+
+*{
+    box-sizing:
+        border-box;
+}
+
+
+:root{
+    --bg:
+        #f4f7fb;
+
+    --panel:
+        #ffffff;
+
+    --text:
+        #182230;
+
+    --muted:
+        #667085;
+
+    --border:
+        #e5eaf0;
+
+    --blue:
+        #2563eb;
+
+    --blue-soft:
+        #eff6ff;
+
+    --green:
+        #15803d;
+
+    --green-soft:
+        #ecfdf3;
+
+    --red:
+        #dc2626;
+
+    --red-soft:
+        #fef2f2;
+
+    --amber:
+        #b45309;
+
+    --amber-soft:
+        #fffbeb;
+
+    --purple:
+        #7c3aed;
+
+    --purple-soft:
+        #f5f3ff;
+
+    --shadow:
+        0 8px 24px
+        rgba(
+            15,
+            23,
+            42,
+            0.05
+        );
+}
+
+
+/* ==========================================================
+   页面基础
+   ========================================================== */
+
+body{
+    margin:
+        0;
+
+    font-family:
+        -apple-system,
+        BlinkMacSystemFont,
+        "Segoe UI",
+        sans-serif;
+
+    background:
+        var(
+            --bg
+        );
+
+    color:
+        var(
+            --text
+        );
+}
+
+
+.app{
+    display:
+        flex;
+
+    min-height:
+        100vh;
+}
+
+
+/* ==========================================================
+   左侧栏
+   ========================================================== */
+
+.sidebar{
+    width:
+        248px;
+
+    background:
+        #ffffff;
+
+    border-right:
+        1px solid
+        var(
+            --border
+        );
+
+    padding:
+        24px
+        18px;
+}
+
+
+.logo{
+    color:
+        var(
+            --blue
+        );
+
+    font-size:
+        30px;
+
+    font-weight:
+        850;
+
+    margin-bottom:
+        4px;
+}
+
+
+.subtitle{
+    color:
+        var(
+            --muted
+        );
+
+    font-size:
+        13px;
+
+    margin-bottom:
+        28px;
+}
+
+
+.section{
+    margin-bottom:
+        26px;
+}
+
+
+.section h3{
+    margin:
+        0
+        0
+        10px
+        10px;
+
+    color:
+        #98a2b3;
+
+    font-size:
+        12px;
+
+    letter-spacing:
+        0.08em;
+
+    text-transform:
+        uppercase;
+}
+
+
+.menu-item{
+    padding:
+        11px
+        12px;
+
+    margin-bottom:
+        6px;
+
+    border-radius:
+        10px;
+
+    color:
+        #475467;
+
+    cursor:
+        pointer;
+
+    font-size:
+        14px;
+
+    font-weight:
+        650;
+}
+
+
+.menu-item:hover,
+.menu-item.active{
+    color:
+        var(
+            --blue
+        );
+
+    background:
+        var(
+            --blue-soft
+        );
+}
+
+
+.status{
+    display:
+        inline-block;
+
+    padding:
+        7px
+        10px;
+
+    border-radius:
+        999px;
+
+    color:
+        var(
+            --green
+        );
+
+    background:
+        var(
+            --green-soft
+        );
+
+    font-size:
+        11px;
+
+    font-weight:
+        800;
+}
+
+
+/* ==========================================================
+   页面主体
+   ========================================================== */
+
+.main{
+    flex:
+        1;
+
+    padding:
+        28px;
+
+    overflow-x:
+        hidden;
+}
+
+
+.hero{
+    padding:
+        28px;
+
+    margin-bottom:
+        20px;
+
+    border:
+        1px solid
+        var(
+            --border
+        );
+
+    border-radius:
+        20px;
+
+    background:
+        linear-gradient(
+            135deg,
+            #ffffff,
+            #eff6ff
+        );
+
+    box-shadow:
+        var(
+            --shadow
+        );
+}
+
+
+.hero h1{
+    margin:
+        0
+        0
+        10px;
+
+    font-size:
+        34px;
+}
+
+
+.hero p{
+    margin:
+        0;
+
+    color:
+        var(
+            --muted
+        );
+}
+
+
+/* ==========================================================
+   卡片与面板
+   ========================================================== */
+
+.cards{
+    display:
+        grid;
+
+    grid-template-columns:
+        repeat(
+            4,
+            1fr
+        );
+
+    gap:
+        14px;
+
+    margin-bottom:
+        18px;
+}
+
+
+.card,
+.panel{
+    background:
+        var(
+            --panel
+        );
+
+    border:
+        1px solid
+        var(
+            --border
+        );
+
+    border-radius:
+        16px;
+
+    box-shadow:
+        var(
+            --shadow
+        );
+}
+
+
+.card{
+    padding:
+        18px;
+}
+
+
+.card p{
+    margin:
+        0;
+
+    color:
+        var(
+            --muted
+        );
+
+    font-size:
+        13px;
+}
+
+
+.card h2{
+    margin:
+        10px
+        0
+        0;
+
+    font-size:
+        25px;
+}
+
+
+.small-card-value{
+    font-size:
+        16px
+        !important;
+}
+
+
+.medium-card-value{
+    font-size:
+        20px
+        !important;
+}
+
+
+.panel{
+    padding:
+        20px;
+
+    margin-bottom:
+        18px;
+
+    overflow-x:
+        auto;
+}
+
+
+.panel h2{
+    margin:
+        0
+        0
+        14px;
+
+    font-size:
+        20px;
+}
+
+
+.panel p{
+    color:
+        var(
+            --muted
+        );
+}
+
+
+/* ==========================================================
+   模块页面显示与隐藏
+   ========================================================== */
+
+.view{
+    display:
+        none;
+}
+
+
+.view.active{
+    display:
+        block;
+}
+
+
+/* ==========================================================
+   按钮
+   ========================================================== */
+
+button{
+    padding:
+        10px
+        14px;
+
+    margin-right:
+        8px;
+
+    margin-bottom:
+        8px;
+
+    border:
+        none;
+
+    border-radius:
+        9px;
+
+    background:
+        var(
+            --blue
+        );
+
+    color:
+        #ffffff;
+
+    cursor:
+        pointer;
+
+    font-weight:
+        700;
+}
+
+
+button:hover{
+    opacity:
+        0.9;
+}
+
+
+button.green{
+    background:
+        var(
+            --green
+        );
+}
+
+
+button.red{
+    background:
+        var(
+            --red
+        );
+}
+
+
+button.gray{
+    background:
+        #667085;
+}
+
+
+button.purple{
+    background:
+        var(
+            --purple
+        );
+}
+
+
+/* ==========================================================
+   模块运行状态
+   ========================================================== */
+
+.status-line{
+    display:
+        flex;
+
+    align-items:
+        center;
+
+    gap:
+        10px;
+
+    margin:
+        10px
+        0;
+
+    color:
+        #475467;
+}
+
+
+.dot{
+    width:
+        9px;
+
+    height:
+        9px;
+
+    display:
+        inline-block;
+
+    border-radius:
+        50%;
+}
+
+
+.dot.running{
+    background:
+        var(
+            --green
+        );
+}
+
+
+.dot.stopped{
+    background:
+        #98a2b3;
+}
+
+
+/* ==========================================================
+   标签
+   ========================================================== */
+
+.badge{
+    display:
+        inline-block;
+
+    padding:
+        5px
+        8px;
+
+    border-radius:
+        999px;
+
+    font-size:
+        12px;
+
+    font-weight:
+        700;
+}
+
+
+.badge.green{
+    color:
+        var(
+            --green
+        );
+
+    background:
+        var(
+            --green-soft
+        );
+}
+
+
+.badge.red{
+    color:
+        var(
+            --red
+        );
+
+    background:
+        var(
+            --red-soft
+        );
+}
+
+
+.badge.amber{
+    color:
+        var(
+            --amber
+        );
+
+    background:
+        var(
+            --amber-soft
+        );
+}
+
+
+.badge.blue{
+    color:
+        var(
+            --blue
+        );
+
+    background:
+        var(
+            --blue-soft
+        );
+}
+
+
+.badge.purple{
+    color:
+        var(
+            --purple
+        );
+
+    background:
+        var(
+            --purple-soft
+        );
+}
+
+
+/* ==========================================================
+   表格
+   ========================================================== */
+
+table{
+    width:
+        100%;
+
+    border-collapse:
+        collapse;
+}
+
+
+th,
+td{
+    padding:
+        11px;
+
+    border-bottom:
+        1px solid
+        var(
+            --border
+        );
+
+    text-align:
+        left;
+
+    vertical-align:
+        top;
+
+    font-size:
+        13px;
+}
+
+
+th{
+    color:
+        #667085;
+
+    font-size:
+        12px;
+}
+
+
+td.expr{
+    max-width:
+        480px;
+
+    color:
+        #475467;
+
+    font-size:
+        12px;
+
+    word-break:
+        break-all;
+}
+
+
+/* ==========================================================
+   汇总展示
+   ========================================================== */
+
+.summary-box{
+    display:
+        flex;
+
+    flex-wrap:
+        wrap;
+
+    gap:
+        10px;
+
+    margin-top:
+        14px;
+}
+
+
+.summary-item{
+    padding:
+        10px
+        13px;
+
+    border:
+        1px solid
+        var(
+            --border
+        );
+
+    border-radius:
+        10px;
+
+    background:
+        #f8fafc;
+
+    color:
+        #475467;
+
+    font-size:
+        13px;
+}
+
+
+/* ==========================================================
+   Research Stream
+   ========================================================== */
+
+.stream-item{
+    padding:
+        13px;
+
+    margin-bottom:
+        10px;
+
+    border:
+        1px solid
+        var(
+            --border
+        );
+
+    border-radius:
+        12px;
+
+    background:
+        #ffffff;
+}
+
+
+.stream-top{
+    display:
+        flex;
+
+    justify-content:
+        space-between;
+
+    margin-bottom:
+        6px;
+}
+
+
+.stream-time{
+    color:
+        #98a2b3;
+
+    font-size:
+        12px;
+}
+
+
+.stream-state{
+    color:
+        var(
+            --blue
+        );
+
+    font-weight:
+        700;
+}
+
+
+/* ==========================================================
+   文本颜色
+   ========================================================== */
+
+.green-text{
+    color:
+        var(
+            --green
+        );
+
+    font-weight:
+        700;
+}
+
+
+.red-text{
+    color:
+        var(
+            --red
+        );
+
+    font-weight:
+        700;
+}
+
+
+.muted-text{
+    color:
+        var(
+            --muted
+        );
+}
+
+
+/* ==========================================================
+   屏幕适配
+   ========================================================== */
+
+@media(
+    max-width:
+        1000px
+){
+    .app{
+        flex-direction:
+            column;
+    }
+
+    .sidebar{
+        width:
+            100%;
+    }
+
+    .cards{
+        grid-template-columns:
+            1fr
+            1fr;
+    }
+
+    .main{
+        padding:
+            16px;
+    }
+}
+
+
+@media(
+    max-width:
+        620px
+){
+    .cards{
+        grid-template-columns:
+            1fr;
+    }
+}

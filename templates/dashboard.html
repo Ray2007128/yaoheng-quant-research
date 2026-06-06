@@ -1,0 +1,1349 @@
+<!DOCTYPE html>
+<html lang="zh">
+
+<head>
+    <meta charset="UTF-8">
+
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1.0"
+    >
+
+    <title>
+        {{ system_name }}
+    </title>
+
+    <link
+        rel="stylesheet"
+        href="/static/style.css"
+    >
+</head>
+
+
+<body>
+
+<div class="app">
+
+    <!-- ================================================== -->
+    <!-- 左侧导航栏 -->
+    <!-- ================================================== -->
+
+    <aside class="sidebar">
+
+        <div class="logo">
+            曜衡
+        </div>
+
+        <div class="subtitle">
+            AI 投研台
+        </div>
+
+
+        <div class="section">
+
+            <h3>
+                Mode
+            </h3>
+
+            <div class="status">
+                RESEARCH ONLY
+            </div>
+
+        </div>
+
+
+        <div class="section">
+
+            <h3>
+                Modules
+            </h3>
+
+            <div
+                class="menu-item active"
+                onclick="showView('dashboard', this)"
+            >
+                总览
+            </div>
+
+            <div
+                class="menu-item"
+                onclick="showView('market', this)"
+            >
+                市场观察
+            </div>
+
+            <div
+                class="menu-item"
+                onclick="showView('signals', this)"
+            >
+                市场信号
+            </div>
+
+            <div
+                class="menu-item"
+                onclick="showView('generator', this)"
+            >
+                Alpha 生成器
+            </div>
+
+            <div
+                class="menu-item"
+                onclick="showView('scanner', this)"
+            >
+                候选扫描器
+            </div>
+
+            <div
+                class="menu-item"
+                onclick="showView('mutator', this)"
+            >
+                Alpha 变异器
+            </div>
+
+            <div
+                class="menu-item"
+                onclick="showView('library', this)"
+            >
+                Alpha 列表
+            </div>
+
+            <div
+                class="menu-item"
+                onclick="showView('dispatcher', this)"
+            >
+                simulation 队列
+            </div>
+
+            <div
+                class="menu-item"
+                onclick="showView('engine', this)"
+            >
+                模拟引擎
+            </div>
+
+        </div>
+
+    </aside>
+
+
+    <!-- ================================================== -->
+    <!-- 页面主体 -->
+    <!-- ================================================== -->
+
+    <main class="main">
+
+        <section class="hero">
+
+            <h1>
+                曜衡 AI 投研台
+            </h1>
+
+            <p>
+                面向美股研究的行情观察、市场信号、Alpha 筛选与模拟分析平台
+            </p>
+
+        </section>
+
+
+        <!-- ============================================== -->
+        <!-- 总览 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-dashboard"
+            class="view active"
+        >
+
+            <section class="panel">
+
+                <h2>
+                    流水线总控制
+                </h2>
+
+                <button
+                    class="green"
+                    onclick="startPipeline()"
+                >
+                    启动完整流水线
+                </button>
+
+                <button
+                    class="red"
+                    onclick="stopPipeline()"
+                >
+                    暂停完整流水线
+                </button>
+
+                <p id="pipelineStatus">
+                    流水线：已暂停
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+
+                    <p>
+                        程序运行时长
+                    </p>
+
+                    <h2 id="uptime">
+                        --
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        Alpha 工厂轮数
+                    </p>
+
+                    <h2 id="factoryRounds">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        自动变异轮数
+                    </p>
+
+                    <h2 id="mutatorRounds">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        候选扫描轮数
+                    </p>
+
+                    <h2 id="scannerRounds">
+                        0
+                    </h2>
+
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+
+                    <p>
+                        累计生成数
+                    </p>
+
+                    <h2 id="generatedTotal">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        simulation 入队数
+                    </p>
+
+                    <h2 id="enqueuedTotal">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        simulation 成功数
+                    </p>
+
+                    <h2 id="successTotal">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        等待重试数
+                    </p>
+
+                    <h2 id="retryWaiting">
+                        0
+                    </h2>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    Brain 连接状态
+                </h2>
+
+                <p id="brainStatus">
+                    未连接
+                </p>
+
+                <button onclick="loginBrain()">
+                    连接 Brain
+                </button>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    模块运行状态
+                </h2>
+
+                <div
+                    class="status-line"
+                    id="factoryStatus"
+                >
+                    --
+                </div>
+
+                <div
+                    class="status-line"
+                    id="scannerStatus"
+                >
+                    --
+                </div>
+
+                <div
+                    class="status-line"
+                    id="mutatorStatus"
+                >
+                    --
+                </div>
+
+                <div
+                    class="status-line"
+                    id="dispatcherStatus"
+                >
+                    --
+                </div>
+
+                <div
+                    class="status-line"
+                    id="marketStatusTop"
+                >
+                    --
+                </div>
+
+                <div
+                    class="status-line"
+                    id="signalStatusTop"
+                >
+                    --
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    本次启动统计
+                </h2>
+
+                <table>
+
+                    <thead>
+
+                        <tr>
+
+                            <th>
+                                模块
+                            </th>
+
+                            <th>
+                                轮数
+                            </th>
+
+                            <th>
+                                生成数
+                            </th>
+
+                            <th>
+                                入队数
+                            </th>
+
+                            <th>
+                                最近运行
+                            </th>
+
+                        </tr>
+
+                    </thead>
+
+                    <tbody id="moduleStatsTable">
+                    </tbody>
+
+                </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- 市场观察 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-market"
+            class="view"
+        >
+
+            <section class="cards">
+
+                <div class="card">
+
+                    <p>
+                        实时连接
+                    </p>
+
+                    <h2 id="marketConnected">
+                        --
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        认证状态
+                    </p>
+
+                    <h2 id="marketAuthenticated">
+                        --
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        观察标的
+                    </p>
+
+                    <h2 id="marketWatchlist">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        已初始化标的
+                    </p>
+
+                    <h2 id="marketReady">
+                        0
+                    </h2>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    市场数据状态
+                </h2>
+
+                <p id="marketMessage">
+                    状态：--
+                </p>
+
+                <p id="marketHistoryRefresh">
+                    最近历史刷新：--
+                </p>
+
+                <p id="marketRealtimeUpdate">
+                    最近实时推送：--
+                </p>
+
+                <p id="marketError">
+                    最近错误：暂无异常
+                </p>
+
+                <button
+                    class="gray"
+                    onclick="refreshMarketData()"
+                >
+                    刷新行情
+                </button>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    市场观察池
+                </h2>
+
+                <table>
+
+                    <thead>
+
+                        <tr>
+
+                            <th>
+                                Symbol
+                            </th>
+
+                            <th>
+                                最新价
+                            </th>
+
+                            <th>
+                                涨跌幅
+                            </th>
+
+                            <th>
+                                前收
+                            </th>
+
+                            <th>
+                                开盘
+                            </th>
+
+                            <th>
+                                最高
+                            </th>
+
+                            <th>
+                                最低
+                            </th>
+
+                            <th>
+                                成交量
+                            </th>
+
+                            <th>
+                                更新时间
+                            </th>
+
+                            <th>
+                                来源
+                            </th>
+
+                        </tr>
+
+                    </thead>
+
+                    <tbody id="marketTable">
+                    </tbody>
+
+                </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- 市场信号 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-signals"
+            class="view"
+        >
+
+            <section class="cards">
+
+                <div class="card">
+
+                    <p>
+                        已分析标的
+                    </p>
+
+                    <h2 id="signalTotal">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        强势标的
+                    </p>
+
+                    <h2 id="signalStrong">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        弱势标的
+                    </p>
+
+                    <h2 id="signalWeak">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        高波动标的
+                    </p>
+
+                    <h2 id="signalVolatile">
+                        0
+                    </h2>
+
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+
+                    <p>
+                        接近日内高点
+                    </p>
+
+                    <h2 id="signalNearHigh">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        接近日内低点
+                    </p>
+
+                    <h2 id="signalNearLow">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        最近刷新
+                    </p>
+
+                    <h2
+                        id="signalLastRefresh"
+                        class="small-card-value"
+                    >
+                        --
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        信号引擎
+                    </p>
+
+                    <h2
+                        id="signalEngineState"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    市场信号引擎
+                </h2>
+
+                <p id="signalMessage">
+                    状态：--
+                </p>
+
+                <p id="signalError">
+                    最近错误：暂无异常
+                </p>
+
+                <button
+                    class="green"
+                    onclick="startSignalEngine()"
+                >
+                    启动信号引擎
+                </button>
+
+                <button
+                    class="red"
+                    onclick="stopSignalEngine()"
+                >
+                    暂停信号引擎
+                </button>
+
+                <button
+                    class="gray"
+                    onclick="refreshSignals()"
+                >
+                    立即刷新信号
+                </button>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    重点观察
+                </h2>
+
+                <div
+                    class="summary-box"
+                    id="signalHighlights"
+                >
+
+                    <div class="summary-item">
+                        等待行情初始化
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    市场信号列表
+                </h2>
+
+                <table>
+
+                    <thead>
+
+                        <tr>
+
+                            <th>
+                                Symbol
+                            </th>
+
+                            <th>
+                                最新价
+                            </th>
+
+                            <th>
+                                涨跌幅
+                            </th>
+
+                            <th>
+                                方向
+                            </th>
+
+                            <th>
+                                风险
+                            </th>
+
+                            <th>
+                                信号
+                            </th>
+
+                            <th>
+                                振幅
+                            </th>
+
+                            <th>
+                                短周期动量
+                            </th>
+
+                            <th>
+                                量比
+                            </th>
+
+                            <th>
+                                区间位置
+                            </th>
+
+                            <th>
+                                评分
+                            </th>
+
+                            <th>
+                                历史点数
+                            </th>
+
+                        </tr>
+
+                    </thead>
+
+                    <tbody id="signalTable">
+                    </tbody>
+
+                </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- Alpha 生成器 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-generator"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <h2>
+                    Alpha 生成器
+                </h2>
+
+                <button onclick="startFactory()">
+                    启动 Alpha 工厂
+                </button>
+
+                <button
+                    class="red"
+                    onclick="stopFactory()"
+                >
+                    暂停 Alpha 工厂
+                </button>
+
+                <button
+                    class="gray"
+                    onclick="generateAlpha()"
+                >
+                    手动生成一批
+                </button>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    最近生成记录
+                </h2>
+
+                <table>
+
+                    <thead>
+
+                        <tr>
+
+                            <th>
+                                时间
+                            </th>
+
+                            <th>
+                                状态
+                            </th>
+
+                            <th>
+                                Expression
+                            </th>
+
+                        </tr>
+
+                    </thead>
+
+                    <tbody id="factoryTable">
+                    </tbody>
+
+                </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- 候选扫描器 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-scanner"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <h2>
+                    候选扫描器
+                </h2>
+
+                <button onclick="startScanner()">
+                    启动候选扫描器
+                </button>
+
+                <button
+                    class="red"
+                    onclick="stopScanner()"
+                >
+                    暂停候选扫描器
+                </button>
+
+                <button
+                    class="gray"
+                    onclick="scanCandidatesNow()"
+                >
+                    立即扫描
+                </button>
+
+                <button
+                    class="purple"
+                    onclick="copyAllCandidateIds()"
+                >
+                    复制全部候选 ID
+                </button>
+
+                <p id="candidateCount">
+                    当前候选：0
+                </p>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    待正式检查候选
+                </h2>
+
+                <table>
+
+                    <thead>
+
+                        <tr>
+
+                            <th>
+                                Alpha ID
+                            </th>
+
+                            <th>
+                                复制
+                            </th>
+
+                            <th>
+                                Sharpe
+                            </th>
+
+                            <th>
+                                Fitness
+                            </th>
+
+                            <th>
+                                Turnover
+                            </th>
+
+                            <th>
+                                Status
+                            </th>
+
+                            <th>
+                                Expression
+                            </th>
+
+                        </tr>
+
+                    </thead>
+
+                    <tbody id="candidateTable">
+                    </tbody>
+
+                </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- Alpha 变异器 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-mutator"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <h2>
+                    Alpha 变异器
+                </h2>
+
+                <button onclick="startMutator()">
+                    启动自动变异器
+                </button>
+
+                <button
+                    class="red"
+                    onclick="stopMutator()"
+                >
+                    暂停自动变异器
+                </button>
+
+                <button
+                    class="gray"
+                    onclick="mutateAlpha()"
+                >
+                    手动变异一轮
+                </button>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    最新变异结果
+                </h2>
+
+                <table>
+
+                    <thead>
+
+                        <tr>
+
+                            <th>
+                                #
+                            </th>
+
+                            <th>
+                                类型
+                            </th>
+
+                            <th>
+                                风险
+                            </th>
+
+                            <th>
+                                预评分
+                            </th>
+
+                            <th>
+                                建议
+                            </th>
+
+                            <th>
+                                Expression
+                            </th>
+
+                        </tr>
+
+                    </thead>
+
+                    <tbody id="mutationTable">
+                    </tbody>
+
+                </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- Alpha 列表 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-library"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <h2>
+                    Alpha 分类总览
+                </h2>
+
+                <button
+                    class="gray"
+                    onclick="loadAlphas()"
+                >
+                    刷新 Alpha
+                </button>
+
+                <div
+                    class="summary-box"
+                    id="alphaSummary"
+                >
+
+                    <div class="summary-item">
+                        等待刷新
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    我的 Alpha 列表
+                </h2>
+
+                <table>
+
+                    <thead>
+
+                        <tr>
+
+                            <th>
+                                Alpha ID
+                            </th>
+
+                            <th>
+                                分类
+                            </th>
+
+                            <th>
+                                Sharpe
+                            </th>
+
+                            <th>
+                                Fitness
+                            </th>
+
+                            <th>
+                                Turnover
+                            </th>
+
+                            <th>
+                                Status
+                            </th>
+
+                            <th>
+                                原因
+                            </th>
+
+                        </tr>
+
+                    </thead>
+
+                    <tbody id="alphaTable">
+                    </tbody>
+
+                </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- simulation 队列 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-dispatcher"
+            class="view"
+        >
+
+            <section class="cards">
+
+                <div class="card">
+
+                    <p>
+                        当前排队数
+                    </p>
+
+                    <h2 id="queuePending">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        等待重试数
+                    </p>
+
+                    <h2 id="queueRetry">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        simulation 成功
+                    </p>
+
+                    <h2 id="queueSuccess">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        永久失败
+                    </p>
+
+                    <h2 id="queueFailed">
+                        0
+                    </h2>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    最近送入记录
+                </h2>
+
+                <table>
+
+                    <thead>
+
+                        <tr>
+
+                            <th>
+                                时间
+                            </th>
+
+                            <th>
+                                来源
+                            </th>
+
+                            <th>
+                                结果
+                            </th>
+
+                            <th>
+                                尝试次数
+                            </th>
+
+                            <th>
+                                信息
+                            </th>
+
+                            <th>
+                                Expression
+                            </th>
+
+                        </tr>
+
+                    </thead>
+
+                    <tbody id="dispatchTable">
+                    </tbody>
+
+                </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- 模拟引擎 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-engine"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <h2>
+                    模拟引擎
+                </h2>
+
+                <button onclick="startEngine()">
+                    启动模拟引擎
+                </button>
+
+                <button
+                    class="red"
+                    onclick="stopEngine()"
+                >
+                    暂停模拟引擎
+                </button>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    Research Stream
+                </h2>
+
+                <div id="stream">
+                </div>
+
+            </section>
+
+        </div>
+
+    </main>
+
+</div>
+
+
+<script src="/static/dashboard.js"></script>
+
+</body>
+
+</html>

@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+requests
+websocket-client
+apscheduler
+jinja2
+python-multipart
+python-dotenv

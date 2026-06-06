@@ -1,0 +1,2343 @@
+import argparse
+import datetime
+import json
+import os
+import threading
+import time
+
+from pathlib import Path
+
+import requests
+import websocket
+
+from dotenv import load_dotenv
+
+
+# ============================================================
+# 曜衡 AI 投研台
+# Alpaca Market Data 模块
+#
+# 功能：
+# 1. 读取核心观察池的历史日线
+# 2. 连接 Alpaca IEX WebSocket
+# 3. 接收核心观察池的实时分钟 K 线
+# 4. 批量读取动态股票池 Snapshot
+# 5. 将核心实时行情与动态 Snapshot 合并到统一缓存
+# 6. 支持网页端主动刷新
+#
+# 当前仅用于行情研究，不涉及真实交易。
+# ============================================================
+
+
+# ============================================================
+# 项目目录与 .env
+#
+# 程序会自动读取与 market_data.py 同一层的 .env 文件。
+# 不需要每次在终端重复输入 API Key。
+# ============================================================
+
+BASE_DIR = Path(
+    __file__
+).resolve().parent
+
+ENV_FILE = (
+    BASE_DIR
+    / ".env"
+)
+
+load_dotenv(
+    dotenv_path=ENV_FILE
+)
+
+
+# ============================================================
+# Alpaca 凭证
+#
+# 请在本地 .env 文件中填写：
+#
+# ALPACA_API_KEY=你的_Key
+# ALPACA_SECRET_KEY=你的_Secret
+#
+# 不要将真实 Key 写入代码。
+# 不要上传 .env 到公开 GitHub。
+# ============================================================
+
+ALPACA_API_KEY = os.getenv(
+    "ALPACA_API_KEY",
+    "在这里填写你的 API Key ID"
+).strip()
+
+ALPACA_SECRET_KEY = os.getenv(
+    "ALPACA_SECRET_KEY",
+    "在这里填写你的 Secret Key"
+).strip()
+
+
+# ============================================================
+# Alpaca 地址
+# ============================================================
+
+MARKET_DATA_BASE_URL = (
+    "https://data.alpaca.markets"
+)
+
+REALTIME_STREAM_URL = (
+    "wss://stream.data.alpaca.markets/v2/iex"
+)
+
+TEST_STREAM_URL = (
+    "wss://stream.data.alpaca.markets/v2/test"
+)
+
+STOCK_SNAPSHOTS_URL = (
+    f"{MARKET_DATA_BASE_URL}"
+    f"/v2/stocks/snapshots"
+)
+
+
+# ============================================================
+# 核心实时观察池
+#
+# 这里只保留 25 个实时订阅标的。
+# 动态扫描池由 universe_manager.py 管理。
+# ============================================================
+
+WATCHLIST = [
+    # 核心指数 ETF
+    "SPY",
+    "QQQ",
+    "IWM",
+
+    # 大型科技
+    "NVDA",
+    "AMD",
+    "META",
+    "MSFT",
+    "AAPL",
+    "AMZN",
+    "GOOGL",
+    "TSLA",
+
+    # 半导体与成长股
+    "AVGO",
+    "SMCI",
+    "PLTR",
+    "NFLX",
+
+    # 高波动观察
+    "COIN",
+    "MSTR",
+
+    # 板块 ETF
+    "XLK",
+    "XLF",
+    "XLE",
+    "XLV",
+    "XLI",
+    "SOXX",
+    "ARKK",
+    "GLD"
+]
+
+
+# ============================================================
+# 动态 Snapshot 参数
+# ============================================================
+
+# Snapshot 接口单次请求最多提交多少个 symbol
+SNAPSHOT_BATCH_SIZE = 100
+
+# 动态 Snapshot 自动刷新频率
+DYNAMIC_SNAPSHOT_REFRESH_SECONDS = 60
+
+
+# ============================================================
+# 锁与停止信号
+# ============================================================
+
+cache_lock = threading.Lock()
+
+history_refresh_lock = threading.Lock()
+
+dynamic_snapshot_lock = threading.Lock()
+
+dynamic_engine_start_lock = threading.Lock()
+
+stop_event = threading.Event()
+
+dynamic_stop_event = threading.Event()
+
+
+# ============================================================
+# WebSocket 状态
+# ============================================================
+
+stream_connected = False
+
+stream_authenticated = False
+
+stream_last_message = "--"
+
+stream_last_error = "--"
+
+stream_last_update = "--"
+
+
+# ============================================================
+# 历史行情状态
+# ============================================================
+
+history_refreshing = False
+
+history_last_refresh = "--"
+
+history_last_attempt = "--"
+
+history_last_message = "--"
+
+history_last_error = "--"
+
+history_last_request_id = "--"
+
+history_ready_count = 0
+
+
+# ============================================================
+# 动态 Snapshot 状态
+# ============================================================
+
+dynamic_engine_started = False
+
+dynamic_snapshot_refreshing = False
+
+dynamic_snapshot_last_attempt = "--"
+
+dynamic_snapshot_last_refresh = "--"
+
+dynamic_snapshot_last_message = (
+    "尚未刷新动态 Snapshot"
+)
+
+dynamic_snapshot_last_error = "--"
+
+dynamic_snapshot_ready_count = 0
+
+dynamic_snapshot_symbol_count = 0
+
+
+# ============================================================
+# 市场缓存
+#
+# 核心 WebSocket 行情与动态 Snapshot 均写入这里。
+# market_signal.py 只需要读取这一份统一缓存。
+# ============================================================
+
+market_cache = {}
+
+
+# ============================================================
+# 时间工具
+# ============================================================
+
+def now_text():
+    return datetime.datetime.now().strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+
+def short_time():
+    return datetime.datetime.now().strftime(
+        "%H:%M:%S"
+    )
+
+
+def latest_market_update():
+    candidates = [
+        stream_last_update,
+        dynamic_snapshot_last_refresh,
+        history_last_refresh
+    ]
+
+    for value in candidates:
+        if value not in [
+            None,
+            "",
+            "--"
+        ]:
+            return value
+
+    return "--"
+
+
+# ============================================================
+# 通用工具
+# ============================================================
+
+def credentials_ready():
+    invalid_values = {
+        "",
+        "在这里填写你的 API Key ID",
+        "在这里填写你的 Secret Key"
+    }
+
+    return (
+        ALPACA_API_KEY not in invalid_values
+        and ALPACA_SECRET_KEY not in invalid_values
+    )
+
+
+def build_headers():
+    return {
+        "APCA-API-KEY-ID":
+            ALPACA_API_KEY,
+
+        "APCA-API-SECRET-KEY":
+            ALPACA_SECRET_KEY
+    }
+
+
+def safe_float(
+    value,
+    default=0.0
+):
+    try:
+        if value in [
+            None,
+            "",
+            "--"
+        ]:
+            return default
+
+        return float(
+            value
+        )
+
+    except Exception:
+        return default
+
+
+def safe_int(
+    value,
+    default=0
+):
+    try:
+        if value in [
+            None,
+            "",
+            "--"
+        ]:
+            return default
+
+        return int(
+            value
+        )
+
+    except Exception:
+        return default
+
+
+def calculate_pct_change(
+    current_price,
+    previous_close
+):
+    current_price = safe_float(
+        current_price
+    )
+
+    previous_close = safe_float(
+        previous_close
+    )
+
+    if previous_close == 0:
+        return 0.0
+
+    return round(
+        (
+            current_price
+            - previous_close
+        )
+        / previous_close
+        * 100,
+        2
+    )
+
+
+def unique_symbols(
+    symbols
+):
+    result = []
+
+    seen = set()
+
+    for symbol in symbols or []:
+        clean_symbol = str(
+            symbol
+        ).strip().upper()
+
+        if not clean_symbol:
+            continue
+
+        if clean_symbol in seen:
+            continue
+
+        seen.add(
+            clean_symbol
+        )
+
+        result.append(
+            clean_symbol
+        )
+
+    return result
+
+
+def chunk_symbols(
+    symbols,
+    chunk_size=SNAPSHOT_BATCH_SIZE
+):
+    clean_symbols = unique_symbols(
+        symbols
+    )
+
+    for index in range(
+        0,
+        len(
+            clean_symbols
+        ),
+        chunk_size
+    ):
+        yield clean_symbols[
+            index:
+            index + chunk_size
+        ]
+
+
+# ============================================================
+# 初始化单只股票缓存
+# ============================================================
+
+def ensure_symbol_cache(
+    symbol
+):
+    clean_symbol = str(
+        symbol
+    ).strip().upper()
+
+    if not clean_symbol:
+        return
+
+    with cache_lock:
+        if clean_symbol not in market_cache:
+            market_cache[
+                clean_symbol
+            ] = {
+                "symbol":
+                    clean_symbol,
+
+                "price":
+                    0.0,
+
+                "previous_close":
+                    0.0,
+
+                "change_pct":
+                    0.0,
+
+                "open":
+                    0.0,
+
+                "high":
+                    0.0,
+
+                "low":
+                    0.0,
+
+                "close":
+                    0.0,
+
+                "volume":
+                    0,
+
+                "timestamp":
+                    "--",
+
+                "updated_at":
+                    "--",
+
+                "source":
+                    "尚未更新"
+            }
+
+
+# ============================================================
+# 读取历史日线
+# ============================================================
+
+def fetch_daily_bars(
+    symbols=None,
+    lookback_days=40
+):
+    if not credentials_ready():
+        return {
+            "ok":
+                False,
+
+            "message":
+                "尚未填写 Alpaca API Key",
+
+            "detail": (
+                "请打开本地 .env 文件，填写 "
+                "ALPACA_API_KEY 和 ALPACA_SECRET_KEY。"
+            ),
+
+            "request_id":
+                "--",
+
+            "bars":
+                {}
+        }
+
+    selected_symbols = unique_symbols(
+        symbols or WATCHLIST
+    )
+
+    end_time = datetime.datetime.now(
+        datetime.timezone.utc
+    )
+
+    start_time = (
+        end_time
+        - datetime.timedelta(
+            days=lookback_days
+        )
+    )
+
+    url = (
+        f"{MARKET_DATA_BASE_URL}"
+        f"/v2/stocks/bars"
+    )
+
+    params = {
+        "symbols":
+            ",".join(
+                selected_symbols
+            ),
+
+        "timeframe":
+            "1Day",
+
+        "start":
+            start_time.isoformat(),
+
+        "end":
+            end_time.isoformat(),
+
+        "feed":
+            "iex",
+
+        "adjustment":
+            "raw",
+
+        "limit":
+            10000
+    }
+
+    try:
+        response = requests.get(
+            url,
+            headers=build_headers(),
+            params=params,
+            timeout=30
+        )
+
+        request_id = response.headers.get(
+            "X-Request-ID",
+            "--"
+        )
+
+        if response.status_code != 200:
+            return {
+                "ok":
+                    False,
+
+                "message": (
+                    "读取 Alpaca 历史行情失败，"
+                    f"状态码 {response.status_code}"
+                ),
+
+                "detail":
+                    response.text[:1000],
+
+                "request_id":
+                    request_id,
+
+                "bars":
+                    {}
+            }
+
+        data = response.json()
+
+        return {
+            "ok":
+                True,
+
+            "message":
+                "Alpaca 历史行情读取成功",
+
+            "detail":
+                "--",
+
+            "request_id":
+                request_id,
+
+            "bars":
+                data.get(
+                    "bars",
+                    {}
+                )
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "读取 Alpaca 历史行情异常",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "request_id":
+                "--",
+
+            "bars":
+                {}
+        }
+
+
+# ============================================================
+# 核心观察池历史初始化
+# ============================================================
+
+def initialize_cache_from_history():
+    global history_refreshing
+    global history_last_refresh
+    global history_last_attempt
+    global history_last_message
+    global history_last_error
+    global history_last_request_id
+    global history_ready_count
+
+    acquired = history_refresh_lock.acquire(
+        blocking=False
+    )
+
+    if not acquired:
+        history_last_message = (
+            "历史行情正在刷新，请稍后再试"
+        )
+
+        return {
+            "ok":
+                False,
+
+            "message":
+                history_last_message,
+
+            "detail":
+                "历史刷新任务尚未结束"
+        }
+
+    history_refreshing = True
+
+    history_last_attempt = (
+        now_text()
+    )
+
+    try:
+        print("=" * 76)
+
+        print(
+            "曜衡 AI 投研台：刷新核心观察池历史行情"
+        )
+
+        print("=" * 76)
+
+        result = fetch_daily_bars(
+            symbols=WATCHLIST
+        )
+
+        history_last_message = (
+            result.get(
+                "message",
+                "--"
+            )
+        )
+
+        history_last_request_id = (
+            result.get(
+                "request_id",
+                "--"
+            )
+        )
+
+        print(
+            "状态：",
+            history_last_message
+        )
+
+        if not result.get(
+            "ok"
+        ):
+            history_last_error = (
+                result.get(
+                    "detail",
+                    "--"
+                )
+            )
+
+            print(
+                "详细信息：",
+                history_last_error
+            )
+
+            return result
+
+        history_last_error = "--"
+
+        bars = result.get(
+            "bars",
+            {}
+        )
+
+        refreshed_at = now_text()
+
+        initialized_count = 0
+
+        for symbol in WATCHLIST:
+            ensure_symbol_cache(
+                symbol
+            )
+
+            symbol_bars = (
+                bars.get(
+                    symbol,
+                    []
+                )
+            )
+
+            if not symbol_bars:
+                print(
+                    f"{symbol:<6} 没有读取到历史数据"
+                )
+
+                continue
+
+            latest_bar = (
+                symbol_bars[-1]
+            )
+
+            previous_bar = (
+                symbol_bars[-2]
+
+                if len(
+                    symbol_bars
+                ) >= 2
+
+                else latest_bar
+            )
+
+            close_price = safe_float(
+                latest_bar.get(
+                    "c"
+                )
+            )
+
+            previous_close = safe_float(
+                previous_bar.get(
+                    "c"
+                )
+            )
+
+            with cache_lock:
+                market_cache[
+                    symbol
+                ] = {
+                    "symbol":
+                        symbol,
+
+                    "price":
+                        close_price,
+
+                    "previous_close":
+                        previous_close,
+
+                    "change_pct":
+                        calculate_pct_change(
+                            close_price,
+                            previous_close
+                        ),
+
+                    "open":
+                        safe_float(
+                            latest_bar.get(
+                                "o"
+                            )
+                        ),
+
+                    "high":
+                        safe_float(
+                            latest_bar.get(
+                                "h"
+                            )
+                        ),
+
+                    "low":
+                        safe_float(
+                            latest_bar.get(
+                                "l"
+                            )
+                        ),
+
+                    "close":
+                        close_price,
+
+                    "volume":
+                        safe_int(
+                            latest_bar.get(
+                                "v"
+                            )
+                        ),
+
+                    "timestamp":
+                        latest_bar.get(
+                            "t",
+                            "--"
+                        ),
+
+                    "updated_at":
+                        refreshed_at,
+
+                    "source":
+                        "核心池历史日线"
+                }
+
+            initialized_count += 1
+
+            print(
+                f"{symbol:<6}"
+                f" 收盘={close_price:<10}"
+                f" 前收={previous_close:<10}"
+                f" 涨跌幅="
+                f"{calculate_pct_change(close_price, previous_close):>7}%"
+            )
+
+        history_ready_count = (
+            initialized_count
+        )
+
+        history_last_refresh = (
+            refreshed_at
+        )
+
+        history_last_message = (
+            f"核心池历史行情刷新成功，"
+            f"已更新 {initialized_count} / "
+            f"{len(WATCHLIST)} 个标的"
+        )
+
+        print()
+
+        print(
+            history_last_message
+        )
+
+        print("=" * 76)
+
+        return {
+            "ok":
+                True,
+
+            "message":
+                history_last_message,
+
+            "detail":
+                "--",
+
+            "history_last_refresh":
+                history_last_refresh,
+
+            "history_ready_count":
+                history_ready_count
+        }
+
+    except Exception as exc:
+        history_last_error = (
+            repr(
+                exc
+            )
+        )
+
+        history_last_message = (
+            "历史行情刷新异常"
+        )
+
+        return {
+            "ok":
+                False,
+
+            "message":
+                history_last_message,
+
+            "detail":
+                history_last_error
+        }
+
+    finally:
+        history_refreshing = False
+
+        history_refresh_lock.release()
+
+
+# ============================================================
+# 批量读取 Alpaca Snapshot
+# ============================================================
+
+def fetch_stock_snapshots(
+    symbols
+):
+    if not credentials_ready():
+        return {
+            "ok":
+                False,
+
+            "message":
+                "尚未填写 Alpaca API Key",
+
+            "detail": (
+                "请打开本地 .env 文件，填写 "
+                "ALPACA_API_KEY 和 ALPACA_SECRET_KEY。"
+            ),
+
+            "snapshots":
+                {}
+        }
+
+    selected_symbols = unique_symbols(
+        symbols
+    )
+
+    if not selected_symbols:
+        return {
+            "ok":
+                True,
+
+            "message":
+                "没有需要读取的 Snapshot 标的",
+
+            "detail":
+                "--",
+
+            "snapshots":
+                {}
+        }
+
+    all_snapshots = {}
+
+    for batch in chunk_symbols(
+        selected_symbols
+    ):
+        try:
+            response = requests.get(
+                STOCK_SNAPSHOTS_URL,
+
+                headers=
+                    build_headers(),
+
+                params={
+                    "symbols":
+                        ",".join(
+                            batch
+                        ),
+
+                    "feed":
+                        "iex"
+                },
+
+                timeout=
+                    30
+            )
+
+            if response.status_code != 200:
+                return {
+                    "ok":
+                        False,
+
+                    "message": (
+                        "读取 Alpaca Snapshot 失败，"
+                        f"状态码 {response.status_code}"
+                    ),
+
+                    "detail":
+                        response.text[:1000],
+
+                    "snapshots":
+                        all_snapshots
+                }
+
+            data = response.json()
+
+            snapshots = (
+                data.get(
+                    "snapshots"
+                )
+
+                if isinstance(
+                    data,
+                    dict
+                )
+
+                and isinstance(
+                    data.get(
+                        "snapshots"
+                    ),
+                    dict
+                )
+
+                else data
+            )
+
+            if isinstance(
+                snapshots,
+                dict
+            ):
+                all_snapshots.update(
+                    snapshots
+                )
+
+        except Exception as exc:
+            return {
+                "ok":
+                    False,
+
+                "message":
+                    "读取 Alpaca Snapshot 异常",
+
+                "detail":
+                    repr(
+                        exc
+                    ),
+
+                "snapshots":
+                    all_snapshots
+            }
+
+    return {
+        "ok":
+            True,
+
+        "message": (
+            f"已读取 {len(all_snapshots)} "
+            f"只股票的 Snapshot"
+        ),
+
+        "detail":
+            "--",
+
+        "snapshots":
+            all_snapshots
+    }
+
+
+# ============================================================
+# 将 Snapshot 写入统一缓存
+# ============================================================
+
+def update_cache_from_snapshot(
+    symbol,
+    snapshot
+):
+    clean_symbol = str(
+        symbol
+    ).strip().upper()
+
+    if not clean_symbol:
+        return False
+
+    if not isinstance(
+        snapshot,
+        dict
+    ):
+        return False
+
+    ensure_symbol_cache(
+        clean_symbol
+    )
+
+    minute_bar = (
+        snapshot.get(
+            "minuteBar"
+        )
+
+        or
+
+        snapshot.get(
+            "minute_bar"
+        )
+
+        or
+
+        {}
+    )
+
+    daily_bar = (
+        snapshot.get(
+            "dailyBar"
+        )
+
+        or
+
+        snapshot.get(
+            "daily_bar"
+        )
+
+        or
+
+        {}
+    )
+
+    previous_daily_bar = (
+        snapshot.get(
+            "prevDailyBar"
+        )
+
+        or
+
+        snapshot.get(
+            "prev_daily_bar"
+        )
+
+        or
+
+        {}
+    )
+
+    latest_trade = (
+        snapshot.get(
+            "latestTrade"
+        )
+
+        or
+
+        snapshot.get(
+            "latest_trade"
+        )
+
+        or
+
+        {}
+    )
+
+    price = (
+        safe_float(
+            minute_bar.get(
+                "c"
+            )
+        )
+
+        or
+
+        safe_float(
+            latest_trade.get(
+                "p"
+            )
+        )
+
+        or
+
+        safe_float(
+            daily_bar.get(
+                "c"
+            )
+        )
+    )
+
+    previous_close = safe_float(
+        previous_daily_bar.get(
+            "c"
+        )
+    )
+
+    open_price = safe_float(
+        daily_bar.get(
+            "o"
+        )
+    )
+
+    high_price = safe_float(
+        daily_bar.get(
+            "h"
+        )
+    )
+
+    low_price = safe_float(
+        daily_bar.get(
+            "l"
+        )
+    )
+
+    close_price = (
+        safe_float(
+            daily_bar.get(
+                "c"
+            )
+        )
+
+        or
+
+        price
+    )
+
+    volume = safe_int(
+        daily_bar.get(
+            "v"
+        )
+    )
+
+    timestamp = (
+        minute_bar.get(
+            "t"
+        )
+
+        or
+
+        latest_trade.get(
+            "t"
+        )
+
+        or
+
+        daily_bar.get(
+            "t"
+        )
+
+        or
+
+        "--"
+    )
+
+    updated_at = (
+        now_text()
+    )
+
+    if price <= 0:
+        return False
+
+    with cache_lock:
+        current_item = (
+            market_cache.get(
+                clean_symbol,
+                {}
+            )
+        )
+
+        current_source = (
+            current_item.get(
+                "source",
+                ""
+            )
+        )
+
+        # 核心标的刚收到 WebSocket 实时分钟线时，
+        # 不使用 Snapshot 覆盖更及时的数据。
+        if (
+            clean_symbol in WATCHLIST
+
+            and
+
+            current_source
+            ==
+            "IEX 实时分钟线"
+        ):
+            return True
+
+        market_cache[
+            clean_symbol
+        ] = {
+            "symbol":
+                clean_symbol,
+
+            "price":
+                price,
+
+            "previous_close":
+                previous_close,
+
+            "change_pct":
+                calculate_pct_change(
+                    price,
+                    previous_close
+                ),
+
+            "open":
+                open_price,
+
+            "high":
+                high_price,
+
+            "low":
+                low_price,
+
+            "close":
+                close_price,
+
+            "volume":
+                volume,
+
+            "timestamp":
+                timestamp,
+
+            "updated_at":
+                updated_at,
+
+            "source":
+                "Alpaca 动态 Snapshot"
+        }
+
+    return True
+
+
+# ============================================================
+# 获取动态扫描池
+#
+# 使用函数内部 import，避免循环导入。
+# ============================================================
+
+def get_dynamic_scan_symbols():
+    try:
+        import universe_manager
+
+        return unique_symbols(
+            universe_manager.get_scan_universe()
+        )
+
+    except Exception:
+        return list(
+            WATCHLIST
+        )
+
+
+# ============================================================
+# 刷新动态扫描池 Snapshot
+# ============================================================
+
+def refresh_dynamic_snapshots(
+    symbols=None
+):
+    global dynamic_snapshot_refreshing
+    global dynamic_snapshot_last_attempt
+    global dynamic_snapshot_last_refresh
+    global dynamic_snapshot_last_message
+    global dynamic_snapshot_last_error
+    global dynamic_snapshot_ready_count
+    global dynamic_snapshot_symbol_count
+
+    acquired = dynamic_snapshot_lock.acquire(
+        blocking=False
+    )
+
+    if not acquired:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "动态 Snapshot 正在刷新，请稍后再试"
+        }
+
+    dynamic_snapshot_refreshing = True
+
+    dynamic_snapshot_last_attempt = (
+        now_text()
+    )
+
+    try:
+        selected_symbols = unique_symbols(
+            symbols
+
+            if symbols is not None
+
+            else get_dynamic_scan_symbols()
+        )
+
+        dynamic_snapshot_symbol_count = (
+            len(
+                selected_symbols
+            )
+        )
+
+        result = fetch_stock_snapshots(
+            selected_symbols
+        )
+
+        if not result.get(
+            "ok"
+        ):
+            dynamic_snapshot_last_error = (
+                result.get(
+                    "detail",
+                    "--"
+                )
+            )
+
+            dynamic_snapshot_last_message = (
+                result.get(
+                    "message",
+                    "动态 Snapshot 刷新失败"
+                )
+            )
+
+            return result
+
+        snapshots = result.get(
+            "snapshots",
+            {}
+        )
+
+        updated_count = 0
+
+        for symbol, snapshot in snapshots.items():
+            success = update_cache_from_snapshot(
+                symbol,
+                snapshot
+            )
+
+            if success:
+                updated_count += 1
+
+        dynamic_snapshot_ready_count = (
+            updated_count
+        )
+
+        dynamic_snapshot_last_refresh = (
+            now_text()
+        )
+
+        dynamic_snapshot_last_error = "--"
+
+        dynamic_snapshot_last_message = (
+            f"动态 Snapshot 刷新成功，"
+            f"已更新 {updated_count} / "
+            f"{len(selected_symbols)} 个标的"
+        )
+
+        print("=" * 76)
+
+        print(
+            "曜衡 AI 投研台：动态 Snapshot 刷新"
+        )
+
+        print("=" * 76)
+
+        print(
+            dynamic_snapshot_last_message
+        )
+
+        print("=" * 76)
+
+        return {
+            "ok":
+                True,
+
+            "message":
+                dynamic_snapshot_last_message,
+
+            "dynamic_snapshot_last_refresh":
+                dynamic_snapshot_last_refresh,
+
+            "dynamic_snapshot_ready_count":
+                dynamic_snapshot_ready_count,
+
+            "dynamic_snapshot_symbol_count":
+                dynamic_snapshot_symbol_count
+        }
+
+    except Exception as exc:
+        dynamic_snapshot_last_error = (
+            repr(
+                exc
+            )
+        )
+
+        dynamic_snapshot_last_message = (
+            "动态 Snapshot 刷新异常"
+        )
+
+        return {
+            "ok":
+                False,
+
+            "message":
+                dynamic_snapshot_last_message,
+
+            "detail":
+                dynamic_snapshot_last_error
+        }
+
+    finally:
+        dynamic_snapshot_refreshing = False
+
+        dynamic_snapshot_lock.release()
+
+
+# ============================================================
+# 动态 Snapshot 后台线程
+# ============================================================
+
+def dynamic_snapshot_worker():
+    refresh_dynamic_snapshots()
+
+    while not dynamic_stop_event.is_set():
+        dynamic_stop_event.wait(
+            DYNAMIC_SNAPSHOT_REFRESH_SECONDS
+        )
+
+        if dynamic_stop_event.is_set():
+            break
+
+        refresh_dynamic_snapshots()
+
+
+def start_dynamic_snapshot_engine():
+    global dynamic_engine_started
+    global dynamic_snapshot_last_message
+
+    with dynamic_engine_start_lock:
+        if dynamic_engine_started:
+            return {
+                "ok":
+                    True,
+
+                "message":
+                    "动态 Snapshot 引擎已经在运行"
+            }
+
+        dynamic_engine_started = (
+            True
+        )
+
+        dynamic_stop_event.clear()
+
+        thread = threading.Thread(
+            target=
+                dynamic_snapshot_worker,
+
+            daemon=
+                True
+        )
+
+        thread.start()
+
+        dynamic_snapshot_last_message = (
+            "动态 Snapshot 引擎已启动"
+        )
+
+        return {
+            "ok":
+                True,
+
+            "message":
+                dynamic_snapshot_last_message
+        }
+
+
+def stop_dynamic_snapshot_engine():
+    global dynamic_engine_started
+    global dynamic_snapshot_last_message
+
+    dynamic_stop_event.set()
+
+    dynamic_engine_started = (
+        False
+    )
+
+    dynamic_snapshot_last_message = (
+        "动态 Snapshot 引擎已暂停"
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            dynamic_snapshot_last_message
+    }
+
+
+# ============================================================
+# 网页端主动刷新函数
+# ============================================================
+
+def refresh_market_data():
+    history_result = (
+        initialize_cache_from_history()
+    )
+
+    dynamic_result = (
+        refresh_dynamic_snapshots()
+    )
+
+    return {
+        "ok":
+            (
+                history_result.get(
+                    "ok",
+                    False
+                )
+
+                or
+
+                dynamic_result.get(
+                    "ok",
+                    False
+                )
+            ),
+
+        "message": (
+            f"{history_result.get('message', '--')}；"
+            f"{dynamic_result.get('message', '--')}"
+        ),
+
+        "history":
+            history_result,
+
+        "dynamic_snapshot":
+            dynamic_result,
+
+        "snapshot":
+            get_market_snapshot()
+    }
+
+
+# ============================================================
+# 更新核心池实时分钟线缓存
+# ============================================================
+
+def update_cache_from_minute_bar(
+    message
+):
+    global stream_last_update
+
+    symbol = (
+        message.get(
+            "S",
+            "--"
+        )
+    )
+
+    if symbol == "--":
+        return
+
+    ensure_symbol_cache(
+        symbol
+    )
+
+    close_price = safe_float(
+        message.get(
+            "c"
+        )
+    )
+
+    updated_at = (
+        now_text()
+    )
+
+    with cache_lock:
+        current_item = (
+            market_cache.get(
+                symbol,
+                {}
+            )
+        )
+
+        previous_close = safe_float(
+            current_item.get(
+                "previous_close"
+            )
+        )
+
+        market_cache[
+            symbol
+        ] = {
+            "symbol":
+                symbol,
+
+            "price":
+                close_price,
+
+            "previous_close":
+                previous_close,
+
+            "change_pct":
+                calculate_pct_change(
+                    close_price,
+                    previous_close
+                ),
+
+            "open":
+                safe_float(
+                    message.get(
+                        "o"
+                    )
+                ),
+
+            "high":
+                safe_float(
+                    message.get(
+                        "h"
+                    )
+                ),
+
+            "low":
+                safe_float(
+                    message.get(
+                        "l"
+                    )
+                ),
+
+            "close":
+                close_price,
+
+            "volume":
+                safe_int(
+                    message.get(
+                        "v"
+                    )
+                ),
+
+            "timestamp":
+                message.get(
+                    "t",
+                    "--"
+                ),
+
+            "updated_at":
+                updated_at,
+
+            "source":
+                "IEX 实时分钟线"
+        }
+
+    stream_last_update = (
+        updated_at
+    )
+
+    print(
+        f"[{short_time()}] "
+        f"实时分钟线 | "
+        f"{symbol:<6} | "
+        f"收盘={close_price:<10} | "
+        f"成交量={message.get('v', 0):<10} | "
+        f"涨跌幅="
+        f"{calculate_pct_change(close_price, previous_close):>7}%"
+    )
+
+
+# ============================================================
+# 全天测试流消息
+# ============================================================
+
+def print_test_trade(
+    message
+):
+    print(
+        f"[{short_time()}] "
+        f"测试流收到消息 | "
+        f"symbol={message.get('S', '--')} | "
+        f"price={message.get('p', '--')} | "
+        f"size={message.get('s', '--')} | "
+        f"time={message.get('t', '--')}"
+    )
+
+
+# ============================================================
+# WebSocket 订阅
+# ============================================================
+
+def subscribe_realtime_bars(
+    ws
+):
+    subscription = {
+        "action":
+            "subscribe",
+
+        "bars":
+            WATCHLIST
+    }
+
+    ws.send(
+        json.dumps(
+            subscription
+        )
+    )
+
+    print(
+        ">>> 已发送核心池实时分钟线订阅请求"
+    )
+
+    print(
+        ">>> 核心实时观察池：",
+        ", ".join(
+            WATCHLIST
+        )
+    )
+
+
+def subscribe_test_stream(
+    ws
+):
+    subscription = {
+        "action":
+            "subscribe",
+
+        "trades": [
+            "FAKEPACA"
+        ]
+    }
+
+    ws.send(
+        json.dumps(
+            subscription
+        )
+    )
+
+    print(
+        ">>> 已订阅全天测试流：FAKEPACA"
+    )
+
+
+# ============================================================
+# WebSocket 回调
+# ============================================================
+
+def on_open(
+    ws
+):
+    global stream_connected
+    global stream_authenticated
+    global stream_last_message
+    global stream_last_error
+
+    stream_connected = (
+        True
+    )
+
+    stream_authenticated = (
+        False
+    )
+
+    stream_last_message = (
+        "WebSocket 已连接，正在认证"
+    )
+
+    stream_last_error = "--"
+
+    print("=" * 76)
+
+    print(
+        ">>> WebSocket 已连接"
+    )
+
+    print(
+        ">>> 正在进行 Alpaca 身份认证"
+    )
+
+    auth_message = {
+        "action":
+            "auth",
+
+        "key":
+            ALPACA_API_KEY,
+
+        "secret":
+            ALPACA_SECRET_KEY
+    }
+
+    ws.send(
+        json.dumps(
+            auth_message
+        )
+    )
+
+
+def on_message(
+    ws,
+    raw_message
+):
+    global stream_authenticated
+    global stream_last_message
+    global stream_last_error
+
+    try:
+        messages = json.loads(
+            raw_message
+        )
+
+    except Exception as exc:
+        stream_last_error = (
+            repr(
+                exc
+            )
+        )
+
+        print(
+            ">>> 无法解析 WebSocket 消息：",
+            stream_last_error
+        )
+
+        return
+
+    if not isinstance(
+        messages,
+        list
+    ):
+        messages = [
+            messages
+        ]
+
+    for message in messages:
+        message_type = (
+            message.get(
+                "T"
+            )
+        )
+
+        message_text = (
+            message.get(
+                "msg"
+            )
+        )
+
+        if (
+            message_type == "success"
+            and message_text == "connected"
+        ):
+            stream_last_message = (
+                "WebSocket 连接成功"
+            )
+
+            print(
+                ">>> Alpaca WebSocket 连接成功"
+            )
+
+            continue
+
+        if (
+            message_type == "success"
+            and message_text == "authenticated"
+        ):
+            stream_authenticated = (
+                True
+            )
+
+            stream_last_message = (
+                "WebSocket 认证成功"
+            )
+
+            stream_last_error = "--"
+
+            print(
+                ">>> Alpaca WebSocket 认证成功"
+            )
+
+            if ws.url.endswith(
+                "/test"
+            ):
+                subscribe_test_stream(
+                    ws
+                )
+
+            else:
+                subscribe_realtime_bars(
+                    ws
+                )
+
+            continue
+
+        if message_type == "subscription":
+            stream_last_message = (
+                "实时行情订阅成功"
+            )
+
+            print(
+                ">>> Alpaca 实时行情订阅成功"
+            )
+
+            print(
+                ">>> 订阅确认：",
+                message
+            )
+
+            print("=" * 76)
+
+            continue
+
+        if message_type == "error":
+            stream_last_error = (
+                str(
+                    message
+                )
+            )
+
+            stream_last_message = (
+                "WebSocket 返回错误"
+            )
+
+            print(
+                ">>> Alpaca WebSocket 返回错误：",
+                message
+            )
+
+            continue
+
+        if message_type in [
+            "b",
+            "u"
+        ]:
+            update_cache_from_minute_bar(
+                message
+            )
+
+            continue
+
+        if message_type == "t":
+            print_test_trade(
+                message
+            )
+
+            continue
+
+
+def on_error(
+    ws,
+    error
+):
+    global stream_last_error
+    global stream_last_message
+
+    stream_last_error = (
+        repr(
+            error
+        )
+    )
+
+    stream_last_message = (
+        "WebSocket 异常"
+    )
+
+    print(
+        ">>> WebSocket 异常：",
+        stream_last_error
+    )
+
+
+def on_close(
+    ws,
+    close_status_code,
+    close_message
+):
+    global stream_connected
+    global stream_authenticated
+    global stream_last_message
+
+    stream_connected = (
+        False
+    )
+
+    stream_authenticated = (
+        False
+    )
+
+    stream_last_message = (
+        "WebSocket 已断开"
+    )
+
+    print(
+        ">>> WebSocket 已断开 | "
+        f"code={close_status_code} | "
+        f"message={close_message}"
+    )
+
+
+# ============================================================
+# WebSocket 主循环
+# ============================================================
+
+def run_stream(
+    test_mode=False
+):
+    if not credentials_ready():
+        print(
+            "尚未填写 Alpaca API Key。"
+        )
+
+        print(
+            "请先打开本地 .env 文件，填写："
+        )
+
+        print(
+            "ALPACA_API_KEY"
+        )
+
+        print(
+            "ALPACA_SECRET_KEY"
+        )
+
+        return
+
+    stream_url = (
+        TEST_STREAM_URL
+
+        if test_mode
+
+        else REALTIME_STREAM_URL
+    )
+
+    if test_mode:
+        print(
+            ">>> 当前模式：全天测试流"
+        )
+
+    else:
+        print(
+            ">>> 当前模式：核心池真实 IEX 实时分钟线"
+        )
+
+        print(
+            ">>> 动态股票池使用 HTTP Snapshot 补充"
+        )
+
+    while not stop_event.is_set():
+        try:
+            ws = websocket.WebSocketApp(
+                stream_url,
+
+                on_open=
+                    on_open,
+
+                on_message=
+                    on_message,
+
+                on_error=
+                    on_error,
+
+                on_close=
+                    on_close
+            )
+
+            ws.run_forever(
+                ping_interval=
+                    20,
+
+                ping_timeout=
+                    10
+            )
+
+        except KeyboardInterrupt:
+            stop_event.set()
+
+            break
+
+        except Exception as exc:
+            print(
+                ">>> WebSocket 主循环异常：",
+                repr(
+                    exc
+                )
+            )
+
+        if stop_event.is_set():
+            break
+
+        print(
+            ">>> 连接已断开，5 秒后自动重连"
+        )
+
+        time.sleep(
+            5
+        )
+
+
+# ============================================================
+# 提供给其他模块读取
+# ============================================================
+
+def get_market_snapshot():
+    with cache_lock:
+        return {
+            symbol:
+                dict(
+                    data
+                )
+
+            for symbol, data
+            in market_cache.items()
+        }
+
+
+def get_stream_status():
+    return {
+        "connected":
+            stream_connected,
+
+        "authenticated":
+            stream_authenticated,
+
+        "last_message":
+            stream_last_message,
+
+        "last_update":
+            latest_market_update(),
+
+        "last_error":
+            stream_last_error,
+
+        "realtime_last_update":
+            stream_last_update,
+
+        "history_refreshing":
+            history_refreshing,
+
+        "history_last_attempt":
+            history_last_attempt,
+
+        "history_last_refresh":
+            history_last_refresh,
+
+        "history_last_message":
+            history_last_message,
+
+        "history_last_error":
+            history_last_error,
+
+        "history_last_request_id":
+            history_last_request_id,
+
+        "history_ready_count":
+            history_ready_count,
+
+        "watchlist_count":
+            len(
+                WATCHLIST
+            ),
+
+        "dynamic_engine_started":
+            dynamic_engine_started,
+
+        "dynamic_snapshot_refreshing":
+            dynamic_snapshot_refreshing,
+
+        "dynamic_snapshot_last_attempt":
+            dynamic_snapshot_last_attempt,
+
+        "dynamic_snapshot_last_refresh":
+            dynamic_snapshot_last_refresh,
+
+        "dynamic_snapshot_last_message":
+            dynamic_snapshot_last_message,
+
+        "dynamic_snapshot_last_error":
+            dynamic_snapshot_last_error,
+
+        "dynamic_snapshot_ready_count":
+            dynamic_snapshot_ready_count,
+
+        "dynamic_snapshot_symbol_count":
+            dynamic_snapshot_symbol_count,
+
+        "cache_symbol_count":
+            len(
+                market_cache
+            )
+    }
+
+
+# ============================================================
+# 独立测试模式
+# ============================================================
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=(
+            "曜衡 AI 投研台 Alpaca Market Data 模块"
+        )
+    )
+
+    parser.add_argument(
+        "--test",
+
+        action=
+            "store_true",
+
+        help=(
+            "连接 Alpaca 全天测试流"
+        )
+    )
+
+    args = parser.parse_args()
+
+    print("=" * 76)
+
+    print(
+        "曜衡 AI 投研台：Alpaca Market Data 模块"
+    )
+
+    print("=" * 76)
+
+    if not credentials_ready():
+        print(
+            "尚未填写 Alpaca API Key。"
+        )
+
+        print(
+            "请打开本地 .env 文件填写凭证。"
+        )
+
+        return
+
+    if not args.test:
+        initialize_cache_from_history()
+
+        start_dynamic_snapshot_engine()
+
+    print()
+
+    print(
+        "按 Control + C 可以停止程序。"
+    )
+
+    print()
+
+    try:
+        run_stream(
+            test_mode=
+                args.test
+        )
+
+    except KeyboardInterrupt:
+        stop_event.set()
+
+        dynamic_stop_event.set()
+
+        print()
+
+        print(
+            ">>> 已停止 Alpaca Market Data 模块"
+        )
+
+
+if __name__ == "__main__":
+    main()

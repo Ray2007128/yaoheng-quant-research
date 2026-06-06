@@ -1,0 +1,3895 @@
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from apscheduler.schedulers.background import BackgroundScheduler
+
+import datetime
+import heapq
+import itertools
+import os
+import random
+import threading
+import time
+
+from pathlib import Path
+
+import requests
+from dotenv import load_dotenv
+
+from alpha_classifier import classify_alphas
+from alpha_mutator import AlphaMutator
+
+import history_backfill
+import market_data
+import market_signal
+import signal_store
+import universe_manager
+
+
+# ============================================================
+# 曜衡 AI 投研台
+# 研究模拟用途：实盘交易禁用
+#
+# 项目结构：
+#
+# 玄枢/
+# ├── main.py
+# ├── market_data.py
+# ├── market_signal.py
+# ├── universe_manager.py
+# ├── signal_store.py
+# ├── history_backfill.py
+# ├── alpha_classifier.py
+# ├── alpha_mutator.py
+# ├── .env
+# ├── .gitignore
+# ├── data/
+# │   ├── raw_bars/
+# │   └── signal_history/
+# ├── templates/
+# │   └── dashboard.html
+# └── static/
+#     ├── style.css
+#     └── dashboard.js
+# ============================================================
+
+
+SYSTEM_NAME = "曜衡 AI 投研台"
+
+
+# ============================================================
+# 项目目录
+# ============================================================
+
+BASE_DIR = Path(
+    __file__
+).resolve().parent
+
+STATIC_DIR = (
+    BASE_DIR
+    / "static"
+)
+
+TEMPLATES_DIR = (
+    BASE_DIR
+    / "templates"
+)
+
+ENV_FILE = (
+    BASE_DIR
+    / ".env"
+)
+
+
+# ============================================================
+# 自动读取 .env
+#
+# .env 示例：
+#
+# ALPACA_API_KEY=你的 Alpaca API Key
+# ALPACA_SECRET_KEY=你的 Alpaca Secret Key
+# BRAIN_USERNAME=你的 Brain 邮箱
+# BRAIN_PASSWORD=你的 Brain 密码
+#
+# 不要将 .env 上传到 GitHub。
+# ============================================================
+
+load_dotenv(
+    dotenv_path=
+        ENV_FILE
+)
+
+
+# ============================================================
+# Brain 凭证
+#
+# 仅从 .env 或系统环境变量读取。
+# Python 文件中不再保留真实账号和密码。
+# ============================================================
+
+BRAIN_USERNAME = os.getenv(
+    "BRAIN_USERNAME",
+    ""
+)
+
+BRAIN_PASSWORD = os.getenv(
+    "BRAIN_PASSWORD",
+    ""
+)
+
+
+# ============================================================
+# 后台运行参数
+# ============================================================
+
+# Alpha 工厂：每 180 秒生成一轮
+ALPHA_FACTORY_INTERVAL_SECONDS = 180
+
+ALPHA_FACTORY_BATCH_SIZE = 2
+
+# 自动变异器：每 180 秒生成一轮
+AUTO_MUTATOR_INTERVAL_SECONDS = 180
+
+AUTO_MUTATOR_BATCH_SIZE = 10
+
+AUTO_MUTATOR_RECOMMEND_LIMIT = 2
+
+# 候选扫描器：每 300 秒扫描一次
+CANDIDATE_SCANNER_INTERVAL_SECONDS = 300
+
+# 统一 simulation 队列：
+# 最多每 90 秒向 Brain 送入一个 simulation
+DISPATCH_INTERVAL_SECONDS = 90
+
+# 遇到 429 或服务异常后，最多重试 4 次
+MAX_DISPATCH_RETRIES = 4
+
+# 历史分钟线补漏：
+# 启动后延迟 12 秒执行第一次补漏
+INITIAL_BACKFILL_DELAY_SECONDS = 12
+
+# 程序持续运行时，每 6 小时自动补漏一次
+HISTORY_BACKFILL_INTERVAL_SECONDS = (
+    6
+    * 60
+    * 60
+)
+
+# 页面保留记录数量
+MAX_DISPATCH_RESULTS = 50
+
+MAX_FACTORY_RESULTS = 30
+
+MAX_MUTATOR_RESULTS = 30
+
+MAX_MUTATION_ROUNDS = 20
+
+MAX_CANDIDATES = 100
+
+PROGRAM_STARTED_AT = (
+    datetime.datetime.now()
+)
+
+
+# ============================================================
+# 时间工具
+# ============================================================
+
+def now_text():
+    return datetime.datetime.now().strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+
+def short_time():
+    return datetime.datetime.now().strftime(
+        "%H:%M:%S"
+    )
+
+
+def uptime_seconds():
+    return int(
+        (
+            datetime.datetime.now()
+            - PROGRAM_STARTED_AT
+        ).total_seconds()
+    )
+
+
+# ============================================================
+# 通用工具
+# ============================================================
+
+def trimmed_list(
+    items,
+    max_size
+):
+    while len(
+        items
+    ) > max_size:
+        items.pop()
+
+
+def safe_float(
+    value,
+    default=None
+):
+    try:
+        if value in [
+            None,
+            "",
+            "--"
+        ]:
+            return default
+
+        return float(
+            value
+        )
+
+    except Exception:
+        return default
+
+
+def safe_int(
+    value,
+    default=0
+):
+    try:
+        if value in [
+            None,
+            "",
+            "--"
+        ]:
+            return default
+
+        return int(
+            value
+        )
+
+    except Exception:
+        return default
+
+
+def trigger_background(
+    target,
+    delay_seconds=0
+):
+    def wrapped():
+        if delay_seconds > 0:
+            time.sleep(
+                delay_seconds
+            )
+
+        try:
+            target()
+
+        except Exception as exc:
+            print(
+                ">>> 后台任务异常：",
+                repr(
+                    exc
+                )
+            )
+
+    thread = threading.Thread(
+        target=
+            wrapped,
+
+        daemon=
+            True
+    )
+
+    thread.start()
+
+    return thread
+
+
+# ============================================================
+# Brain Client
+# ============================================================
+
+class BrainClient:
+    def __init__(self):
+        self.username = (
+            BRAIN_USERNAME.strip()
+        )
+
+        self.password = (
+            BRAIN_PASSWORD.strip()
+        )
+
+        self.base_url = (
+            "https://api.worldquantbrain.com"
+        )
+
+        self.session = (
+            requests.Session()
+        )
+
+        self.connected = False
+
+        self.last_message = (
+            "尚未连接"
+        )
+
+        self.last_detail = ""
+
+        self.session_lock = (
+            threading.Lock()
+        )
+
+    def credentials_ready(self):
+        invalid_values = {
+            "",
+            "在这里填写你的 Brain 邮箱",
+            "在这里填写你的 Brain 密码"
+        }
+
+        return (
+            self.username
+            not in invalid_values
+
+            and
+
+            self.password
+            not in invalid_values
+        )
+
+    def status(self):
+        return {
+            "connected":
+                self.connected,
+
+            "credentials_ready":
+                self.credentials_ready(),
+
+            "message":
+                self.last_message,
+
+            "detail":
+                self.last_detail
+        }
+
+    def login(self):
+        if not self.credentials_ready():
+            self.connected = False
+
+            self.last_message = (
+                "尚未设置 Brain 邮箱和密码"
+            )
+
+            self.last_detail = (
+                "请在项目根目录的 .env 中填写 "
+                "BRAIN_USERNAME 和 BRAIN_PASSWORD，"
+                "然后重新启动程序。"
+            )
+
+            return {
+                "ok":
+                    False,
+
+                "connected":
+                    False,
+
+                "message":
+                    self.last_message,
+
+                "detail":
+                    self.last_detail
+            }
+
+        try:
+            with self.session_lock:
+                self.session = (
+                    requests.Session()
+                )
+
+                self.session.auth = (
+                    self.username,
+                    self.password
+                )
+
+                response = (
+                    self.session.post(
+                        f"{self.base_url}/authentication",
+                        timeout=30
+                    )
+                )
+
+            self.last_detail = (
+                response.text[:800]
+            )
+
+            self.connected = (
+                response.status_code
+                in [
+                    200,
+                    201,
+                    204
+                ]
+            )
+
+            if self.connected:
+                self.last_message = (
+                    f"Brain 登录成功，"
+                    f"状态码 {response.status_code}"
+                )
+
+            else:
+                self.last_message = (
+                    f"Brain 登录失败，"
+                    f"状态码 {response.status_code}"
+                )
+
+            return {
+                "ok":
+                    self.connected,
+
+                "connected":
+                    self.connected,
+
+                "message":
+                    self.last_message,
+
+                "detail":
+                    self.last_detail
+            }
+
+        except Exception as exc:
+            self.connected = False
+
+            self.last_message = (
+                "Brain 连接异常"
+            )
+
+            self.last_detail = (
+                repr(
+                    exc
+                )
+            )
+
+            return {
+                "ok":
+                    False,
+
+                "connected":
+                    False,
+
+                "message":
+                    self.last_message,
+
+                "detail":
+                    self.last_detail
+            }
+
+    def ensure_login(self):
+        if self.connected:
+            return {
+                "ok":
+                    True,
+
+                "connected":
+                    True,
+
+                "message":
+                    self.last_message
+            }
+
+        return self.login()
+
+    def submit_simulation(
+        self,
+        expression
+    ):
+        login_result = (
+            self.ensure_login()
+        )
+
+        if not login_result.get(
+            "ok"
+        ):
+            return {
+                "ok":
+                    False,
+
+                "retryable":
+                    True,
+
+                "status_code":
+                    None,
+
+                "message":
+                    "Brain 登录失败",
+
+                "detail":
+                    login_result
+            }
+
+        payload = {
+            "type":
+                "REGULAR",
+
+            "settings": {
+                "instrumentType":
+                    "EQUITY",
+
+                "region":
+                    "USA",
+
+                "universe":
+                    "TOP3000",
+
+                "delay":
+                    1,
+
+                "decay":
+                    0,
+
+                "neutralization":
+                    "SUBINDUSTRY",
+
+                "truncation":
+                    0.08,
+
+                "pasteurization":
+                    "ON",
+
+                "unitHandling":
+                    "VERIFY",
+
+                "nanHandling":
+                    "ON",
+
+                "language":
+                    "FASTEXPR",
+
+                "visualization":
+                    False
+            },
+
+            "regular":
+                expression
+        }
+
+        try:
+            with self.session_lock:
+                response = (
+                    self.session.post(
+                        f"{self.base_url}/simulations",
+                        json=
+                            payload,
+                        timeout=
+                            30
+                    )
+                )
+
+            if response.status_code == 401:
+                self.connected = False
+
+                login_result = (
+                    self.login()
+                )
+
+                if not login_result.get(
+                    "ok"
+                ):
+                    return {
+                        "ok":
+                            False,
+
+                        "retryable":
+                            True,
+
+                        "status_code":
+                            401,
+
+                        "message": (
+                            "Brain session 失效，"
+                            "重新登录失败"
+                        ),
+
+                        "detail":
+                            login_result
+                    }
+
+                with self.session_lock:
+                    response = (
+                        self.session.post(
+                            f"{self.base_url}/simulations",
+                            json=
+                                payload,
+                            timeout=
+                                30
+                        )
+                    )
+
+            print(
+                ">>> simulation status:",
+                response.status_code
+            )
+
+            print(
+                ">>> expression:",
+                expression
+            )
+
+            print(
+                ">>> response:",
+                response.text[:300]
+            )
+
+            if response.status_code == 201:
+                return {
+                    "ok":
+                        True,
+
+                    "retryable":
+                        False,
+
+                    "status_code":
+                        201,
+
+                    "message":
+                        "已送入 Brain simulation",
+
+                    "location":
+                        response.headers.get(
+                            "Location"
+                        ),
+
+                    "detail":
+                        response.text[:500]
+                }
+
+            if response.status_code == 429:
+                return {
+                    "ok":
+                        False,
+
+                    "retryable":
+                        True,
+
+                    "status_code":
+                        429,
+
+                    "message": (
+                        "Brain 当前繁忙，"
+                        "已进入退避重试队列"
+                    ),
+
+                    "detail":
+                        response.text[:500]
+                }
+
+            if response.status_code >= 500:
+                return {
+                    "ok":
+                        False,
+
+                    "retryable":
+                        True,
+
+                    "status_code":
+                        response.status_code,
+
+                    "message": (
+                        "Brain 服务暂时异常，"
+                        "已进入重试队列"
+                    ),
+
+                    "detail":
+                        response.text[:500]
+                }
+
+            return {
+                "ok":
+                    False,
+
+                "retryable":
+                    False,
+
+                "status_code":
+                    response.status_code,
+
+                "message": (
+                    f"送入 Brain simulation 失败，"
+                    f"状态码 {response.status_code}"
+                ),
+
+                "detail":
+                    response.text[:500]
+            }
+
+        except Exception as exc:
+            return {
+                "ok":
+                    False,
+
+                "retryable":
+                    True,
+
+                "status_code":
+                    None,
+
+                "message": (
+                    "送入 Brain simulation 异常，"
+                    "已进入重试队列"
+                ),
+
+                "detail":
+                    repr(
+                        exc
+                    )
+            }
+
+    def get_alphas(
+        self,
+        limit=100
+    ):
+        login_result = (
+            self.ensure_login()
+        )
+
+        if not login_result.get(
+            "ok"
+        ):
+            return {
+                "ok":
+                    False,
+
+                "message":
+                    "Brain 登录失败",
+
+                "detail":
+                    login_result,
+
+                "alphas":
+                    []
+            }
+
+        url = (
+            f"{self.base_url}/users/self/alphas"
+            f"?limit={limit}&offset=0"
+        )
+
+        try:
+            with self.session_lock:
+                response = (
+                    self.session.get(
+                        url,
+                        timeout=30
+                    )
+                )
+
+            if response.status_code == 401:
+                self.connected = False
+
+                login_result = (
+                    self.login()
+                )
+
+                if not login_result.get(
+                    "ok"
+                ):
+                    return {
+                        "ok":
+                            False,
+
+                        "message": (
+                            "Brain session 失效，"
+                            "重新登录失败"
+                        ),
+
+                        "detail":
+                            login_result,
+
+                        "alphas":
+                            []
+                    }
+
+                with self.session_lock:
+                    response = (
+                        self.session.get(
+                            url,
+                            timeout=30
+                        )
+                    )
+
+            if response.status_code != 200:
+                return {
+                    "ok":
+                        False,
+
+                    "message": (
+                        f"读取 Alpha 失败，"
+                        f"状态码 {response.status_code}"
+                    ),
+
+                    "detail":
+                        response.text[:800],
+
+                    "alphas":
+                        []
+                }
+
+            raw_alphas = (
+                response
+                .json()
+                .get(
+                    "results",
+                    []
+                )
+            )
+
+            alphas = []
+
+            for item in raw_alphas:
+                stats = (
+                    item.get(
+                        "is",
+                        {}
+                    )
+                )
+
+                regular = (
+                    item.get(
+                        "regular",
+                        {}
+                    )
+                )
+
+                expression = ""
+
+                if isinstance(
+                    regular,
+                    dict
+                ):
+                    expression = (
+                        regular.get(
+                            "expression"
+                        )
+
+                        or
+
+                        regular.get(
+                            "code"
+                        )
+
+                        or
+
+                        ""
+                    )
+
+                elif isinstance(
+                    regular,
+                    str
+                ):
+                    expression = (
+                        regular
+                    )
+
+                alphas.append({
+                    "id":
+                        item.get(
+                            "id",
+                            "--"
+                        ),
+
+                    "sharpe":
+                        stats.get(
+                            "sharpe",
+
+                            item.get(
+                                "sharpe",
+                                "--"
+                            )
+                        ),
+
+                    "fitness":
+                        stats.get(
+                            "fitness",
+
+                            item.get(
+                                "fitness",
+                                "--"
+                            )
+                        ),
+
+                    "turnover":
+                        stats.get(
+                            "turnover",
+
+                            item.get(
+                                "turnover",
+                                "--"
+                            )
+                        ),
+
+                    "status":
+                        item.get(
+                            "status",
+
+                            item.get(
+                                "stage",
+                                "--"
+                            )
+                        ),
+
+                    "expression":
+                        expression
+                })
+
+            return {
+                "ok":
+                    True,
+
+                "message":
+                    "Alpha 读取成功",
+
+                "alphas":
+                    alphas
+            }
+
+        except Exception as exc:
+            return {
+                "ok":
+                    False,
+
+                "message":
+                    "读取 Alpha 异常",
+
+                "detail":
+                    repr(
+                        exc
+                    ),
+
+                "alphas":
+                    []
+            }
+
+
+# ============================================================
+# FastAPI App、静态文件与模板
+# ============================================================
+
+app = FastAPI(
+    title=
+        SYSTEM_NAME
+)
+
+app.mount(
+    "/static",
+
+    StaticFiles(
+        directory=
+            str(
+                STATIC_DIR
+            )
+    ),
+
+    name=
+        "static"
+)
+
+templates = Jinja2Templates(
+    directory=
+        str(
+            TEMPLATES_DIR
+        )
+)
+
+brain = (
+    BrainClient()
+)
+
+mutator = (
+    AlphaMutator()
+)
+
+
+# ============================================================
+# 模块开关
+# ============================================================
+
+engine_enabled = True
+
+pipeline_enabled = False
+
+alpha_factory_enabled = False
+
+candidate_scanner_enabled = False
+
+auto_mutator_enabled = False
+
+
+# ============================================================
+# 锁
+# ============================================================
+
+factory_run_lock = (
+    threading.Lock()
+)
+
+scanner_run_lock = (
+    threading.Lock()
+)
+
+mutator_run_lock = (
+    threading.Lock()
+)
+
+stats_lock = (
+    threading.Lock()
+)
+
+market_start_lock = (
+    threading.Lock()
+)
+
+startup_lock = (
+    threading.Lock()
+)
+
+market_thread_started = False
+
+system_startup_completed = False
+
+
+# ============================================================
+# 页面数据
+# ============================================================
+
+research_stream = []
+
+alpha_factory_results = []
+
+auto_mutator_results = []
+
+mutation_results = []
+
+latest_mutations = []
+
+submit_candidates = []
+
+
+# ============================================================
+# 本次启动统计
+# ============================================================
+
+runtime_stats = {
+    "started_at":
+        PROGRAM_STARTED_AT.strftime(
+            "%Y-%m-%d %H:%M:%S"
+        ),
+
+    "pipeline_start_count":
+        0,
+
+    "pipeline_stop_count":
+        0,
+
+    "factory_rounds":
+        0,
+
+    "factory_generated":
+        0,
+
+    "factory_enqueued":
+        0,
+
+    "last_factory_run":
+        "--",
+
+    "scanner_rounds":
+        0,
+
+    "scanner_candidates_latest":
+        0,
+
+    "last_scanner_run":
+        "--",
+
+    "mutator_rounds":
+        0,
+
+    "mutator_generated":
+        0,
+
+    "mutator_recommended":
+        0,
+
+    "mutator_enqueued":
+        0,
+
+    "last_mutator_run":
+        "--",
+
+    "dispatcher_enqueued":
+        0,
+
+    "dispatcher_submit_attempts":
+        0,
+
+    "dispatcher_success":
+        0,
+
+    "dispatcher_retry_events":
+        0,
+
+    "dispatcher_permanent_failed":
+        0,
+
+    "last_dispatch_run":
+        "--"
+}
+
+
+# ============================================================
+# 模拟引擎展示数据
+# ============================================================
+
+portfolio = {
+    "今日收益":
+        0,
+
+    "累计收益":
+        0,
+
+    "最大回撤":
+        0,
+
+    "运行状态":
+        "运行中",
+
+    "风险等级":
+        "中"
+}
+
+market_states = [
+    "资金聚集",
+    "波动扩散",
+    "趋势强化",
+    "高频异动",
+    "流动性回暖",
+    "风险释放",
+    "主线切换",
+    "结构轮动"
+]
+
+signals = [
+    "检测到异常成交量",
+    "机构资金流入增强",
+    "短周期动量强化",
+    "趋势延续概率提高",
+    "市场情绪修复"
+]
+
+actions = [
+    "提高模拟仓位",
+    "降低风险暴露",
+    "进入观察名单",
+    "维持当前结构",
+    "执行模拟调仓"
+]
+
+tickers = [
+    "NVDA",
+    "META",
+    "AMD",
+    "MSFT",
+    "AAPL",
+    "AMZN",
+    "TSLA",
+    "GOOGL"
+]
+
+
+# ============================================================
+# 统一 simulation Dispatcher
+# ============================================================
+
+class SimulationDispatcher:
+    def __init__(self):
+        self.condition = (
+            threading.Condition()
+        )
+
+        self.heap = []
+
+        self.sequence = (
+            itertools.count()
+        )
+
+        self.results = []
+
+        self.next_allowed_at = (
+            0.0
+        )
+
+        worker_thread = (
+            threading.Thread(
+                target=
+                    self.worker,
+
+                daemon=
+                    True
+            )
+        )
+
+        worker_thread.start()
+
+    def enqueue(
+        self,
+        expression,
+        source,
+        meta=None,
+        attempt=0,
+        delay_seconds=0
+    ):
+        if not expression:
+            return
+
+        item = {
+            "expression":
+                expression,
+
+            "source":
+                source,
+
+            "meta":
+                meta or {},
+
+            "attempt":
+                attempt,
+
+            "enqueued_at":
+                now_text()
+        }
+
+        due_at = (
+            time.time()
+            + delay_seconds
+        )
+
+        with self.condition:
+            heapq.heappush(
+                self.heap,
+
+                (
+                    due_at,
+
+                    next(
+                        self.sequence
+                    ),
+
+                    item
+                )
+            )
+
+            self.condition.notify()
+
+        with stats_lock:
+            runtime_stats[
+                "dispatcher_enqueued"
+            ] += 1
+
+    def pending_count(self):
+        with self.condition:
+            return len(
+                self.heap
+            )
+
+    def retry_waiting_count(self):
+        with self.condition:
+            return sum(
+                1
+
+                for _, _, item
+                in self.heap
+
+                if item.get(
+                    "attempt",
+                    0
+                ) > 0
+            )
+
+    def add_result(
+        self,
+        record
+    ):
+        self.results.insert(
+            0,
+            record
+        )
+
+        trimmed_list(
+            self.results,
+            MAX_DISPATCH_RESULTS
+        )
+
+    def worker(self):
+        while True:
+            with self.condition:
+                while not self.heap:
+                    self.condition.wait()
+
+                due_at, _, item = (
+                    self.heap[0]
+                )
+
+                wait_seconds = (
+                    due_at
+                    - time.time()
+                )
+
+                if wait_seconds > 0:
+                    self.condition.wait(
+                        timeout=
+                            wait_seconds
+                    )
+
+                    continue
+
+                heapq.heappop(
+                    self.heap
+                )
+
+            gap_wait = max(
+                0,
+
+                self.next_allowed_at
+                - time.time()
+            )
+
+            if gap_wait > 0:
+                time.sleep(
+                    gap_wait
+                )
+
+            expression = (
+                item.get(
+                    "expression",
+                    ""
+                )
+            )
+
+            source = (
+                item.get(
+                    "source",
+                    "unknown"
+                )
+            )
+
+            attempt = (
+                item.get(
+                    "attempt",
+                    0
+                )
+            )
+
+            with stats_lock:
+                runtime_stats[
+                    "dispatcher_submit_attempts"
+                ] += 1
+
+                runtime_stats[
+                    "last_dispatch_run"
+                ] = now_text()
+
+            result = (
+                brain.submit_simulation(
+                    expression
+                )
+            )
+
+            self.next_allowed_at = (
+                time.time()
+                + DISPATCH_INTERVAL_SECONDS
+            )
+
+            record = {
+                "time":
+                    short_time(),
+
+                "source":
+                    source,
+
+                "expression":
+                    expression,
+
+                "attempt":
+                    attempt + 1,
+
+                "ok":
+                    result.get(
+                        "ok",
+                        False
+                    ),
+
+                "message":
+                    result.get(
+                        "message",
+                        "--"
+                    ),
+
+                "status_code":
+                    result.get(
+                        "status_code"
+                    ),
+
+                "meta":
+                    item.get(
+                        "meta",
+                        {}
+                    )
+            }
+
+            if result.get(
+                "ok"
+            ):
+                with stats_lock:
+                    runtime_stats[
+                        "dispatcher_success"
+                    ] += 1
+
+                self.add_result(
+                    record
+                )
+
+                continue
+
+            retryable = (
+                result.get(
+                    "retryable",
+                    False
+                )
+            )
+
+            if (
+                retryable
+
+                and
+
+                attempt < MAX_DISPATCH_RETRIES
+            ):
+                retry_delay = min(
+                    900,
+
+                    DISPATCH_INTERVAL_SECONDS
+                    * (
+                        2 ** attempt
+                    )
+                )
+
+                with stats_lock:
+                    runtime_stats[
+                        "dispatcher_retry_events"
+                    ] += 1
+
+                record[
+                    "message"
+                ] = (
+                    f"{record['message']}，"
+                    f"{retry_delay} 秒后重试"
+                )
+
+                self.add_result(
+                    record
+                )
+
+                self.enqueue(
+                    expression=
+                        expression,
+
+                    source=
+                        source,
+
+                    meta=
+                        item.get(
+                            "meta",
+                            {}
+                        ),
+
+                    attempt=
+                        attempt + 1,
+
+                    delay_seconds=
+                        retry_delay
+                )
+
+                continue
+
+            with stats_lock:
+                runtime_stats[
+                    "dispatcher_permanent_failed"
+                ] += 1
+
+            record[
+                "message"
+            ] = (
+                f"{record['message']}，"
+                f"已记为永久失败"
+            )
+
+            self.add_result(
+                record
+            )
+
+
+dispatcher = (
+    SimulationDispatcher()
+)
+
+
+# ============================================================
+# Alpaca 行情线程
+# ============================================================
+
+def start_market_data_background():
+    global market_thread_started
+
+    with market_start_lock:
+        if market_thread_started:
+            return {
+                "ok":
+                    True,
+
+                "message":
+                    "Alpaca 行情线程已经在运行"
+            }
+
+        market_thread_started = (
+            True
+        )
+
+    def worker():
+        try:
+            market_data.initialize_cache_from_history()
+
+        except Exception as exc:
+            print(
+                ">>> 市场历史行情初始化异常：",
+                repr(
+                    exc
+                )
+            )
+
+        try:
+            market_data.run_stream(
+                test_mode=
+                    False
+            )
+
+        except Exception as exc:
+            print(
+                ">>> 市场实时行情线程异常：",
+                repr(
+                    exc
+                )
+            )
+
+    thread = threading.Thread(
+        target=
+            worker,
+
+        daemon=
+            True
+    )
+
+    thread.start()
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "Alpaca 行情线程已启动"
+    }
+
+
+# ============================================================
+# 返回市场行情表格
+# ============================================================
+
+def market_snapshot_rows():
+    snapshot = (
+        market_data.get_market_snapshot()
+    )
+
+    symbols = (
+        universe_manager.get_scan_universe()
+    )
+
+    if not symbols:
+        symbols = list(
+            market_data.WATCHLIST
+        )
+
+    rows = []
+
+    for symbol in symbols:
+        item = snapshot.get(
+            symbol,
+            {}
+        )
+
+        rows.append({
+            "symbol":
+                symbol,
+
+            "price":
+                item.get(
+                    "price",
+                    0.0
+                ),
+
+            "previous_close":
+                item.get(
+                    "previous_close",
+                    0.0
+                ),
+
+            "change_pct":
+                item.get(
+                    "change_pct",
+                    0.0
+                ),
+
+            "open":
+                item.get(
+                    "open",
+                    0.0
+                ),
+
+            "high":
+                item.get(
+                    "high",
+                    0.0
+                ),
+
+            "low":
+                item.get(
+                    "low",
+                    0.0
+                ),
+
+            "close":
+                item.get(
+                    "close",
+                    0.0
+                ),
+
+            "volume":
+                item.get(
+                    "volume",
+                    0
+                ),
+
+            "timestamp":
+                item.get(
+                    "timestamp",
+                    "--"
+                ),
+
+            "updated_at":
+                item.get(
+                    "updated_at",
+                    "--"
+                ),
+
+            "source":
+                item.get(
+                    "source",
+                    "尚未更新"
+                )
+        })
+
+    return rows
+
+
+# ============================================================
+# 模拟引擎
+# ============================================================
+
+def run_engine():
+    if not engine_enabled:
+        portfolio[
+            "运行状态"
+        ] = "已暂停"
+
+        return
+
+    portfolio[
+        "运行状态"
+    ] = "运行中"
+
+    pnl = round(
+        random.uniform(
+            -2.5,
+            4.8
+        ),
+        2
+    )
+
+    research_stream.insert(
+        0,
+
+        {
+            "time":
+                short_time(),
+
+            "state":
+                random.choice(
+                    market_states
+                ),
+
+            "signal":
+                random.choice(
+                    signals
+                ),
+
+            "ticker":
+                random.choice(
+                    tickers
+                ),
+
+            "action":
+                random.choice(
+                    actions
+                ),
+
+            "pnl":
+                pnl
+        }
+    )
+
+    trimmed_list(
+        research_stream,
+        30
+    )
+
+    portfolio[
+        "今日收益"
+    ] = round(
+        portfolio[
+            "今日收益"
+        ]
+        + pnl * 0.08,
+        2
+    )
+
+    portfolio[
+        "累计收益"
+    ] = round(
+        portfolio[
+            "累计收益"
+        ]
+        + pnl * 0.03,
+        2
+    )
+
+    portfolio[
+        "最大回撤"
+    ] = round(
+        random.uniform(
+            1.2,
+            7.2
+        ),
+        2
+    )
+
+
+# ============================================================
+# Alpha 工厂
+# ============================================================
+
+def generate_expression_batch(
+    batch_size=
+        ALPHA_FACTORY_BATCH_SIZE
+):
+    fields = [
+        "close",
+        "open",
+        "high",
+        "low",
+        "volume",
+        "vwap",
+        "returns",
+        "adv20"
+    ]
+
+    windows = [
+        5,
+        10,
+        20,
+        40
+    ]
+
+    expressions = []
+
+    seen = set()
+
+    for _ in range(
+        batch_size
+        * 10
+    ):
+        field = random.choice(
+            fields
+        )
+
+        window = random.choice(
+            windows
+        )
+
+        expression = random.choice([
+            f"group_rank({field}/cap, subindustry)",
+
+            f"rank(ts_delta({field}, {window}))",
+
+            f"rank(ts_rank({field}, {window}))",
+
+            f"rank({field}/adv20)",
+
+            f"ts_zscore({field}, {window})"
+        ])
+
+        if expression not in seen:
+            seen.add(
+                expression
+            )
+
+            expressions.append(
+                expression
+            )
+
+        if len(
+            expressions
+        ) >= batch_size:
+            break
+
+    return expressions
+
+
+def run_alpha_factory():
+    if not alpha_factory_enabled:
+        return
+
+    acquired = (
+        factory_run_lock.acquire(
+            blocking=
+                False
+        )
+    )
+
+    if not acquired:
+        return
+
+    try:
+        with stats_lock:
+            runtime_stats[
+                "factory_rounds"
+            ] += 1
+
+            runtime_stats[
+                "last_factory_run"
+            ] = now_text()
+
+        batch = (
+            generate_expression_batch()
+        )
+
+        with stats_lock:
+            runtime_stats[
+                "factory_generated"
+            ] += len(
+                batch
+            )
+
+        for expression in batch:
+            dispatcher.enqueue(
+                expression=
+                    expression,
+
+                source=
+                    "factory",
+
+                meta={
+                    "module":
+                        "Alpha 工厂"
+                }
+            )
+
+            with stats_lock:
+                runtime_stats[
+                    "factory_enqueued"
+                ] += 1
+
+            alpha_factory_results.insert(
+                0,
+
+                {
+                    "time":
+                        short_time(),
+
+                    "expression":
+                        expression,
+
+                    "message":
+                        "已进入统一 simulation 队列"
+                }
+            )
+
+            trimmed_list(
+                alpha_factory_results,
+                MAX_FACTORY_RESULTS
+            )
+
+    finally:
+        factory_run_lock.release()
+
+
+# ============================================================
+# 候选扫描器
+# ============================================================
+
+def scan_submit_candidates():
+    global submit_candidates
+
+    with stats_lock:
+        runtime_stats[
+            "scanner_rounds"
+        ] += 1
+
+        runtime_stats[
+            "last_scanner_run"
+        ] = now_text()
+
+    result = (
+        brain.get_alphas(
+            limit=
+                100
+        )
+    )
+
+    if not result.get(
+        "ok"
+    ):
+        return {
+            "ok":
+                False,
+
+            "message":
+                "候选扫描失败",
+
+            "detail":
+                result,
+
+            "candidates":
+                []
+        }
+
+    candidates = []
+
+    for alpha in result.get(
+        "alphas",
+        []
+    ):
+        sharpe = safe_float(
+            alpha.get(
+                "sharpe"
+            )
+        )
+
+        fitness = safe_float(
+            alpha.get(
+                "fitness"
+            )
+        )
+
+        turnover = safe_float(
+            alpha.get(
+                "turnover"
+            )
+        )
+
+        status = str(
+            alpha.get(
+                "status",
+                ""
+            )
+        ).upper()
+
+        if (
+            status
+            not in [
+                "SUBMITTED",
+                "PROD",
+                "LIVE",
+                "OS"
+            ]
+
+            and
+
+            sharpe is not None
+
+            and
+
+            fitness is not None
+
+            and
+
+            turnover is not None
+
+            and
+
+            sharpe >= 1.25
+
+            and
+
+            fitness >= 1.0
+
+            and
+
+            turnover <= 0.7
+        ):
+            candidate = dict(
+                alpha
+            )
+
+            candidate[
+                "reason"
+            ] = (
+                f"Sharpe={sharpe}, "
+                f"Fitness={fitness}, "
+                f"Turnover={turnover}"
+            )
+
+            candidates.append(
+                candidate
+            )
+
+    submit_candidates = (
+        candidates[
+            :MAX_CANDIDATES
+        ]
+    )
+
+    with stats_lock:
+        runtime_stats[
+            "scanner_candidates_latest"
+        ] = len(
+            submit_candidates
+        )
+
+    return {
+        "ok":
+            True,
+
+        "message": (
+            f"候选扫描完成，"
+            f"找到 {len(submit_candidates)} 个候选"
+        ),
+
+        "candidates":
+            submit_candidates
+    }
+
+
+def run_candidate_scanner():
+    if not candidate_scanner_enabled:
+        return
+
+    acquired = (
+        scanner_run_lock.acquire(
+            blocking=
+                False
+        )
+    )
+
+    if not acquired:
+        return
+
+    try:
+        scan_submit_candidates()
+
+    finally:
+        scanner_run_lock.release()
+
+
+# ============================================================
+# 自动变异器
+# ============================================================
+
+def generate_mutation_round():
+    global latest_mutations
+
+    base_expression = random.choice([
+        "rank(ts_delta(close, 5))",
+
+        "rank(ts_rank(volume, 20))",
+
+        "group_rank(close/cap, subindustry)",
+
+        "rank(returns/adv20)"
+    ])
+
+    result = (
+        mutator.generate_mutation_batch(
+            base_expression,
+
+            max_count=
+                AUTO_MUTATOR_BATCH_SIZE
+        )
+    )
+
+    latest_mutations = (
+        result.get(
+            "mutations",
+            []
+        )
+    )
+
+    mutation_results.insert(
+        0,
+        result
+    )
+
+    trimmed_list(
+        mutation_results,
+        MAX_MUTATION_ROUNDS
+    )
+
+    return {
+        "base_expression":
+            base_expression,
+
+        "mutations":
+            latest_mutations
+    }
+
+
+def run_auto_mutator():
+    if not auto_mutator_enabled:
+        return
+
+    acquired = (
+        mutator_run_lock.acquire(
+            blocking=
+                False
+        )
+    )
+
+    if not acquired:
+        return
+
+    try:
+        with stats_lock:
+            runtime_stats[
+                "mutator_rounds"
+            ] += 1
+
+            runtime_stats[
+                "last_mutator_run"
+            ] = now_text()
+
+        round_data = (
+            generate_mutation_round()
+        )
+
+        mutations = (
+            round_data.get(
+                "mutations",
+                []
+            )
+        )
+
+        with stats_lock:
+            runtime_stats[
+                "mutator_generated"
+            ] += len(
+                mutations
+            )
+
+        recommendations = (
+            mutator
+            .get_submit_recommendations(
+                mutations,
+
+                limit=
+                    AUTO_MUTATOR_RECOMMEND_LIMIT
+            )
+        )
+
+        with stats_lock:
+            runtime_stats[
+                "mutator_recommended"
+            ] += len(
+                recommendations
+            )
+
+        enqueued = []
+
+        for item in recommendations:
+            if isinstance(
+                item,
+                dict
+            ):
+                expression = (
+                    item.get(
+                        "expression",
+                        ""
+                    )
+                )
+
+            else:
+                expression = (
+                    str(
+                        item
+                    )
+                )
+
+            if not expression:
+                continue
+
+            dispatcher.enqueue(
+                expression=
+                    expression,
+
+                source=
+                    "mutator",
+
+                meta={
+                    "module":
+                        "自动变异器",
+
+                    "score":
+                        (
+                            item.get(
+                                "score"
+                            )
+
+                            if isinstance(
+                                item,
+                                dict
+                            )
+
+                            else None
+                        ),
+
+                    "type":
+                        (
+                            item.get(
+                                "type"
+                            )
+
+                            if isinstance(
+                                item,
+                                dict
+                            )
+
+                            else None
+                        ),
+
+                    "risk":
+                        (
+                            item.get(
+                                "risk"
+                            )
+
+                            if isinstance(
+                                item,
+                                dict
+                            )
+
+                            else None
+                        )
+                }
+            )
+
+            enqueued.append(
+                item
+            )
+
+            with stats_lock:
+                runtime_stats[
+                    "mutator_enqueued"
+                ] += 1
+
+        auto_mutator_results.insert(
+            0,
+
+            {
+                "time":
+                    short_time(),
+
+                "base_expression":
+                    round_data.get(
+                        "base_expression",
+                        "--"
+                    ),
+
+                "generated_count":
+                    len(
+                        mutations
+                    ),
+
+                "recommended_count":
+                    len(
+                        recommendations
+                    ),
+
+                "enqueued_count":
+                    len(
+                        enqueued
+                    )
+            }
+        )
+
+        trimmed_list(
+            auto_mutator_results,
+            MAX_MUTATOR_RESULTS
+        )
+
+    finally:
+        mutator_run_lock.release()
+
+
+# ============================================================
+# signal_store 接入
+# ============================================================
+
+def configure_signal_store():
+    signal_store.configure_providers(
+        snapshot_provider=
+            market_signal.get_signal_snapshot,
+
+        summary_provider=
+            market_signal.get_signal_summary,
+
+        status_provider=
+            market_signal.get_signal_engine_status
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "signal_store provider 已绑定"
+    }
+
+
+def start_signal_store_engine():
+    try:
+        configure_signal_store()
+
+        return signal_store.start_signal_store()
+
+    except Exception as exc:
+        print(
+            ">>> 市场信号历史存储启动异常：",
+            repr(
+                exc
+            )
+        )
+
+        return {
+            "ok":
+                False,
+
+            "message":
+                "市场信号历史存储启动异常",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+def stop_signal_store_engine():
+    try:
+        return signal_store.stop_signal_store()
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "市场信号历史存储暂停异常",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+def save_signal_store_snapshot():
+    try:
+        configure_signal_store()
+
+        return signal_store.save_snapshot()
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "保存市场信号历史快照失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+def get_signal_store_status():
+    try:
+        return signal_store.get_store_status()
+
+    except Exception as exc:
+        return {
+            "started":
+                False,
+
+            "providers_ready":
+                False,
+
+            "last_message":
+                "读取 signal_store 状态失败",
+
+            "last_error":
+                repr(
+                    exc
+                )
+        }
+
+
+# ============================================================
+# 历史分钟线自动补漏
+# ============================================================
+
+def run_history_backfill():
+    try:
+        result = (
+            history_backfill
+            .backfill_missing_history()
+        )
+
+        print(
+            ">>> 历史分钟线补漏：",
+            result.get(
+                "message",
+                "--"
+            )
+        )
+
+        return result
+
+    except Exception as exc:
+        print(
+            ">>> 历史分钟线补漏异常：",
+            repr(
+                exc
+            )
+        )
+
+        return {
+            "ok":
+                False,
+
+            "message":
+                "历史分钟线补漏异常",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+def start_initial_history_backfill():
+    trigger_background(
+        run_history_backfill,
+
+        delay_seconds=
+            INITIAL_BACKFILL_DELAY_SECONDS
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message": (
+            f"历史分钟线首次补漏任务已安排，"
+            f"{INITIAL_BACKFILL_DELAY_SECONDS} 秒后开始"
+        )
+    }
+
+
+# ============================================================
+# Scheduler
+# ============================================================
+
+scheduler = (
+    BackgroundScheduler()
+)
+
+scheduler.add_job(
+    run_engine,
+    "interval",
+    seconds=
+        4,
+    max_instances=
+        1,
+    coalesce=
+        True
+)
+
+scheduler.add_job(
+    run_alpha_factory,
+    "interval",
+    seconds=
+        ALPHA_FACTORY_INTERVAL_SECONDS,
+    max_instances=
+        1,
+    coalesce=
+        True
+)
+
+scheduler.add_job(
+    run_candidate_scanner,
+    "interval",
+    seconds=
+        CANDIDATE_SCANNER_INTERVAL_SECONDS,
+    max_instances=
+        1,
+    coalesce=
+        True
+)
+
+scheduler.add_job(
+    run_auto_mutator,
+    "interval",
+    seconds=
+        AUTO_MUTATOR_INTERVAL_SECONDS,
+    max_instances=
+        1,
+    coalesce=
+        True
+)
+
+scheduler.add_job(
+    run_history_backfill,
+    "interval",
+    seconds=
+        HISTORY_BACKFILL_INTERVAL_SECONDS,
+    max_instances=
+        1,
+    coalesce=
+        True
+)
+
+
+# ============================================================
+# 系统统一启动
+#
+# 仅启动 main.py 即可。
+# 不需要单独启动其他模块。
+# ============================================================
+
+def start_system_components():
+    global system_startup_completed
+
+    with startup_lock:
+        if system_startup_completed:
+            return {
+                "ok":
+                    True,
+
+                "message":
+                    "系统组件已经启动"
+            }
+
+        system_startup_completed = (
+            True
+        )
+
+    print("=" * 76)
+
+    print(
+        "曜衡 AI 投研台：正在启动系统组件"
+    )
+
+    print("=" * 76)
+
+    scheduler.start()
+
+    run_engine()
+
+    universe_manager.start_universe_engine()
+
+    start_market_data_background()
+
+    market_data.start_dynamic_snapshot_engine()
+
+    market_signal.start_signal_engine()
+
+    start_signal_store_engine()
+
+    start_initial_history_backfill()
+
+    print(
+        ">>> 系统组件启动完成"
+    )
+
+    print(
+        ">>> 历史分钟线补漏将在后台自动执行"
+    )
+
+    print("=" * 76)
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "曜衡 AI 投研台已启动"
+    }
+
+
+@app.on_event(
+    "startup"
+)
+def app_startup():
+    start_system_components()
+
+
+# ============================================================
+# Dashboard 页面
+# ============================================================
+
+@app.get(
+    "/"
+)
+def dashboard(
+    request: Request
+):
+    return templates.TemplateResponse(
+        request=
+            request,
+
+        name=
+            "dashboard.html",
+
+        context={
+            "system_name":
+                SYSTEM_NAME
+        }
+    )
+
+
+# ============================================================
+# API：基础状态
+# ============================================================
+
+@app.get(
+    "/api/runtime"
+)
+def runtime():
+    return JSONResponse({
+        "portfolio":
+            portfolio,
+
+        "stream":
+            research_stream,
+
+        "engine_enabled":
+            engine_enabled
+    })
+
+
+@app.get(
+    "/api/system/status"
+)
+def system_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "system_name":
+            SYSTEM_NAME,
+
+        "uptime_seconds":
+            uptime_seconds(),
+
+        "pipeline_enabled":
+            pipeline_enabled,
+
+        "engine_enabled":
+            engine_enabled,
+
+        "alpha_factory_enabled":
+            alpha_factory_enabled,
+
+        "candidate_scanner_enabled":
+            candidate_scanner_enabled,
+
+        "auto_mutator_enabled":
+            auto_mutator_enabled,
+
+        "dispatcher": {
+            "interval_seconds":
+                DISPATCH_INTERVAL_SECONDS,
+
+            "pending_count":
+                dispatcher.pending_count(),
+
+            "retry_waiting_count":
+                dispatcher.retry_waiting_count(),
+
+            "results":
+                dispatcher.results
+        },
+
+        "universe":
+            universe_manager.get_universe_status(),
+
+        "signal_store":
+            get_signal_store_status(),
+
+        "history_backfill":
+            history_backfill.get_backfill_status(),
+
+        "stats":
+            runtime_stats
+    })
+
+
+# ============================================================
+# API：动态股票池
+# ============================================================
+
+@app.get(
+    "/api/universe/status"
+)
+def universe_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "status":
+            universe_manager.get_universe_status(),
+
+        "groups":
+            universe_manager.get_universe_groups(),
+
+        "symbols":
+            universe_manager.get_scan_universe()
+    })
+
+
+@app.post(
+    "/api/universe/refresh"
+)
+def universe_refresh():
+    try:
+        result = (
+            universe_manager.refresh_universe()
+        )
+
+        snapshot_result = (
+            market_data
+            .refresh_dynamic_snapshots()
+        )
+
+        market_signal.refresh_signals()
+
+        save_signal_store_snapshot()
+
+        return JSONResponse({
+            "ok":
+                result.get(
+                    "ok",
+                    False
+                ),
+
+            "message":
+                result.get(
+                    "message",
+                    "动态股票池刷新完成"
+                ),
+
+            "universe":
+                result,
+
+            "dynamic_snapshot":
+                snapshot_result
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "动态股票池刷新失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
+
+
+# ============================================================
+# API：Alpaca 市场行情
+# ============================================================
+
+@app.get(
+    "/api/market/status"
+)
+def market_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "thread_started":
+            market_thread_started,
+
+        "credentials_ready":
+            market_data.credentials_ready(),
+
+        "status":
+            market_data.get_stream_status(),
+
+        "universe":
+            universe_manager.get_universe_status()
+    })
+
+
+@app.get(
+    "/api/market/snapshot"
+)
+def market_snapshot():
+    rows = (
+        market_snapshot_rows()
+    )
+
+    ready_count = sum(
+        1
+
+        for item in rows
+
+        if (
+            item.get(
+                "updated_at"
+            )
+            not in [
+                None,
+                "",
+                "--"
+            ]
+
+            and
+
+            safe_float(
+                item.get(
+                    "price"
+                ),
+                0.0
+            ) > 0
+        )
+    )
+
+    return JSONResponse({
+        "ok":
+            True,
+
+        "status":
+            market_data.get_stream_status(),
+
+        "watchlist_count":
+            len(
+                rows
+            ),
+
+        "core_watchlist_count":
+            len(
+                market_data.WATCHLIST
+            ),
+
+        "ready_count":
+            ready_count,
+
+        "rows":
+            rows
+    })
+
+
+@app.post(
+    "/api/market/refresh"
+)
+def refresh_market():
+    try:
+        universe_result = (
+            universe_manager.refresh_universe()
+        )
+
+        market_result = (
+            market_data.refresh_market_data()
+        )
+
+        market_signal.refresh_signals()
+
+        save_signal_store_snapshot()
+
+        return JSONResponse({
+            "ok":
+                market_result.get(
+                    "ok",
+                    False
+                ),
+
+            "message":
+                market_result.get(
+                    "message",
+                    "市场行情刷新完成"
+                ),
+
+            "universe":
+                universe_result,
+
+            "market":
+                market_result
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "刷新市场行情失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
+
+
+# ============================================================
+# API：市场信号引擎
+# ============================================================
+
+@app.get(
+    "/api/signals/status"
+)
+def signal_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "status":
+            market_signal.get_signal_engine_status(),
+
+        "summary":
+            market_signal.get_signal_summary(),
+
+        "store":
+            get_signal_store_status()
+    })
+
+
+@app.get(
+    "/api/signals/snapshot"
+)
+def signal_snapshot():
+    rows = (
+        market_signal.get_signal_snapshot()
+    )
+
+    valid_rows = [
+        item
+
+        for item in rows
+
+        if safe_float(
+            item.get(
+                "price"
+            ),
+            0.0
+        ) > 0
+    ]
+
+    waiting_for_market_data = (
+        len(
+            valid_rows
+        )
+        ==
+        0
+    )
+
+    return JSONResponse({
+        "ok":
+            True,
+
+        "waiting_for_market_data":
+            waiting_for_market_data,
+
+        "message":
+            (
+                "等待行情初始化"
+
+                if waiting_for_market_data
+
+                else "市场信号读取成功"
+            ),
+
+        "status":
+            market_signal.get_signal_engine_status(),
+
+        "summary":
+            market_signal.get_signal_summary(),
+
+        "rows":
+            valid_rows
+    })
+
+
+@app.post(
+    "/api/signals/refresh"
+)
+def refresh_signal_snapshot():
+    try:
+        result = (
+            market_signal.refresh_signals()
+        )
+
+        valid_rows = [
+            item
+
+            for item in result.get(
+                "rows",
+                []
+            )
+
+            if safe_float(
+                item.get(
+                    "price"
+                ),
+                0.0
+            ) > 0
+        ]
+
+        if not valid_rows:
+            return JSONResponse({
+                "ok":
+                    False,
+
+                "message":
+                    "行情缓存尚未准备完成，请稍后再试",
+
+                "rows":
+                    [],
+
+                "summary":
+                    result.get(
+                        "summary",
+                        {}
+                    )
+            })
+
+        store_result = (
+            save_signal_store_snapshot()
+        )
+
+        return JSONResponse({
+            "ok":
+                True,
+
+            "message":
+                result.get(
+                    "message",
+                    "市场信号刷新成功"
+                ),
+
+            "rows":
+                valid_rows,
+
+            "summary":
+                result.get(
+                    "summary",
+                    {}
+                ),
+
+            "store":
+                store_result
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "刷新市场信号失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
+
+
+@app.post(
+    "/api/signals/start"
+)
+def start_signal_engine():
+    signal_result = (
+        market_signal.start_signal_engine()
+    )
+
+    store_result = (
+        start_signal_store_engine()
+    )
+
+    return JSONResponse({
+        "ok":
+            signal_result.get(
+                "ok",
+                False
+            ),
+
+        "message":
+            signal_result.get(
+                "message",
+                "市场信号引擎已启动"
+            ),
+
+        "signal":
+            signal_result,
+
+        "store":
+            store_result
+    })
+
+
+@app.post(
+    "/api/signals/stop"
+)
+def stop_signal_engine():
+    return JSONResponse(
+        market_signal.stop_signal_engine()
+    )
+
+
+# ============================================================
+# API：市场信号历史存储
+# ============================================================
+
+@app.get(
+    "/api/signal-store/status"
+)
+def signal_store_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "status":
+            get_signal_store_status()
+    })
+
+
+@app.post(
+    "/api/signal-store/start"
+)
+def signal_store_start():
+    return JSONResponse(
+        start_signal_store_engine()
+    )
+
+
+@app.post(
+    "/api/signal-store/stop"
+)
+def signal_store_stop():
+    return JSONResponse(
+        stop_signal_store_engine()
+    )
+
+
+@app.post(
+    "/api/signal-store/save-now"
+)
+def signal_store_save_now():
+    return JSONResponse(
+        save_signal_store_snapshot()
+    )
+
+
+@app.get(
+    "/api/signal-store/recent"
+)
+def signal_store_recent(
+    limit: int = 50
+):
+    clean_limit = max(
+        1,
+
+        min(
+            safe_int(
+                limit,
+                50
+            ),
+
+            2000
+        )
+    )
+
+    return JSONResponse(
+        signal_store.get_recent_snapshots(
+            limit=
+                clean_limit
+        )
+    )
+
+
+@app.get(
+    "/api/signal-store/symbol/{symbol}"
+)
+def signal_store_symbol_history(
+    symbol: str,
+    limit: int = 200
+):
+    clean_limit = max(
+        1,
+
+        min(
+            safe_int(
+                limit,
+                200
+            ),
+
+            5000
+        )
+    )
+
+    return JSONResponse(
+        signal_store.get_symbol_history(
+            symbol=
+                str(
+                    symbol
+                ).strip().upper(),
+
+            limit=
+                clean_limit
+        )
+    )
+
+
+# ============================================================
+# API：历史分钟线自动补漏
+# ============================================================
+
+@app.get(
+    "/api/history-backfill/status"
+)
+def history_backfill_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "status":
+            history_backfill.get_backfill_status()
+    })
+
+
+@app.post(
+    "/api/history-backfill/run-now"
+)
+def history_backfill_run_now():
+    if history_backfill.get_backfill_status().get(
+        "running"
+    ):
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "历史分钟线补漏任务正在运行，请稍后再试"
+        })
+
+    trigger_background(
+        run_history_backfill
+    )
+
+    return JSONResponse({
+        "ok":
+            True,
+
+        "message":
+            "历史分钟线补漏任务已经在后台启动"
+    })
+
+
+# ============================================================
+# API：Brain
+# ============================================================
+
+@app.post(
+    "/api/brain/login"
+)
+def brain_login():
+    return JSONResponse(
+        brain.login()
+    )
+
+
+@app.get(
+    "/api/brain/status"
+)
+def brain_status():
+    return JSONResponse(
+        brain.status()
+    )
+
+
+@app.get(
+    "/api/brain/alphas"
+)
+def brain_alphas():
+    try:
+        result = (
+            brain.get_alphas(
+                limit=
+                    100
+            )
+        )
+
+        if not result.get(
+            "ok"
+        ):
+            return JSONResponse(
+                result
+            )
+
+        classified = (
+            classify_alphas(
+                result.get(
+                    "alphas",
+                    []
+                )
+            )
+        )
+
+        return JSONResponse({
+            "ok":
+                True,
+
+            "message":
+                "Alpha 分类完成",
+
+            "alphas":
+                classified.get(
+                    "classified",
+                    []
+                ),
+
+            "summary":
+                classified.get(
+                    "summary",
+                    {}
+                )
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "Alpha API 后端错误",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "alphas":
+                [],
+
+            "summary":
+                {}
+        })
+
+
+# ============================================================
+# API：流水线
+# ============================================================
+
+@app.post(
+    "/api/pipeline/start"
+)
+def start_pipeline():
+    global pipeline_enabled
+    global alpha_factory_enabled
+    global candidate_scanner_enabled
+    global auto_mutator_enabled
+
+    login_result = (
+        brain.login()
+    )
+
+    if not login_result.get(
+        "ok"
+    ):
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "流水线未启动：Brain 登录失败",
+
+            "detail":
+                login_result
+        })
+
+    pipeline_enabled = (
+        True
+    )
+
+    alpha_factory_enabled = (
+        True
+    )
+
+    candidate_scanner_enabled = (
+        True
+    )
+
+    auto_mutator_enabled = (
+        True
+    )
+
+    with stats_lock:
+        runtime_stats[
+            "pipeline_start_count"
+        ] += 1
+
+    trigger_background(
+        run_alpha_factory
+    )
+
+    trigger_background(
+        run_candidate_scanner,
+
+        delay_seconds=
+            45
+    )
+
+    trigger_background(
+        run_auto_mutator,
+
+        delay_seconds=
+            90
+    )
+
+    return JSONResponse({
+        "ok":
+            True,
+
+        "message":
+            "流水线已启动"
+    })
+
+
+@app.post(
+    "/api/pipeline/stop"
+)
+def stop_pipeline():
+    global pipeline_enabled
+    global alpha_factory_enabled
+    global candidate_scanner_enabled
+    global auto_mutator_enabled
+
+    pipeline_enabled = (
+        False
+    )
+
+    alpha_factory_enabled = (
+        False
+    )
+
+    candidate_scanner_enabled = (
+        False
+    )
+
+    auto_mutator_enabled = (
+        False
+    )
+
+    with stats_lock:
+        runtime_stats[
+            "pipeline_stop_count"
+        ] += 1
+
+    return JSONResponse({
+        "ok":
+            True,
+
+        "message":
+            "流水线已暂停"
+    })
+
+
+# ============================================================
+# API：模拟引擎
+# ============================================================
+
+@app.post(
+    "/api/engine/start"
+)
+def start_engine():
+    global engine_enabled
+
+    engine_enabled = (
+        True
+    )
+
+    portfolio[
+        "运行状态"
+    ] = "运行中"
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "模拟引擎已启动"
+    }
+
+
+@app.post(
+    "/api/engine/stop"
+)
+def stop_engine():
+    global engine_enabled
+
+    engine_enabled = (
+        False
+    )
+
+    portfolio[
+        "运行状态"
+    ] = "已暂停"
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "模拟引擎已暂停"
+    }
+
+
+# ============================================================
+# API：Alpha 工厂
+# ============================================================
+
+@app.post(
+    "/api/alpha-factory/start"
+)
+def start_alpha_factory():
+    global alpha_factory_enabled
+
+    alpha_factory_enabled = (
+        True
+    )
+
+    trigger_background(
+        run_alpha_factory
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "Alpha 工厂已启动"
+    }
+
+
+@app.post(
+    "/api/alpha-factory/stop"
+)
+def stop_alpha_factory():
+    global alpha_factory_enabled
+
+    alpha_factory_enabled = (
+        False
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "Alpha 工厂已暂停"
+    }
+
+
+@app.get(
+    "/api/alpha-factory/status"
+)
+def alpha_factory_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "enabled":
+            alpha_factory_enabled,
+
+        "results":
+            alpha_factory_results
+    })
+
+
+@app.post(
+    "/api/alpha/generate"
+)
+def generate_alpha():
+    batch = (
+        generate_expression_batch()
+    )
+
+    for expression in batch:
+        dispatcher.enqueue(
+            expression=
+                expression,
+
+            source=
+                "manual",
+
+            meta={
+                "module":
+                    "手动生成"
+            }
+        )
+
+    return JSONResponse({
+        "ok":
+            True,
+
+        "message": (
+            f"已将 {len(batch)} 个 Alpha "
+            f"送入统一 simulation 队列"
+        )
+    })
+
+
+# ============================================================
+# API：候选扫描器
+# ============================================================
+
+@app.post(
+    "/api/candidate-scanner/start"
+)
+def start_candidate_scanner():
+    global candidate_scanner_enabled
+
+    candidate_scanner_enabled = (
+        True
+    )
+
+    trigger_background(
+        run_candidate_scanner
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "候选扫描器已启动"
+    }
+
+
+@app.post(
+    "/api/candidate-scanner/stop"
+)
+def stop_candidate_scanner():
+    global candidate_scanner_enabled
+
+    candidate_scanner_enabled = (
+        False
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "候选扫描器已暂停"
+    }
+
+
+@app.get(
+    "/api/candidate-scanner/status"
+)
+def candidate_scanner_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "enabled":
+            candidate_scanner_enabled,
+
+        "count":
+            len(
+                submit_candidates
+            ),
+
+        "candidates":
+            submit_candidates
+    })
+
+
+@app.post(
+    "/api/candidate-scanner/scan-now"
+)
+def candidate_scanner_scan_now():
+    return JSONResponse(
+        scan_submit_candidates()
+    )
+
+
+# ============================================================
+# API：自动变异器
+# ============================================================
+
+@app.post(
+    "/api/auto-mutator/start"
+)
+def start_auto_mutator():
+    global auto_mutator_enabled
+
+    auto_mutator_enabled = (
+        True
+    )
+
+    trigger_background(
+        run_auto_mutator
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "自动变异器已启动"
+    }
+
+
+@app.post(
+    "/api/auto-mutator/stop"
+)
+def stop_auto_mutator():
+    global auto_mutator_enabled
+
+    auto_mutator_enabled = (
+        False
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "自动变异器已暂停"
+    }
+
+
+@app.get(
+    "/api/auto-mutator/status"
+)
+def auto_mutator_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "enabled":
+            auto_mutator_enabled,
+
+        "results":
+            auto_mutator_results
+    })
+
+
+@app.post(
+    "/api/alpha/mutate"
+)
+def mutate_alpha():
+    try:
+        result = (
+            generate_mutation_round()
+        )
+
+        return JSONResponse({
+            "ok":
+                True,
+
+            "message": (
+                f"已生成 "
+                f"{len(result.get('mutations', []))} "
+                f"个变异表达式"
+            ),
+
+            "count":
+                len(
+                    result.get(
+                        "mutations",
+                        []
+                    )
+                ),
+
+            "mutations":
+                result.get(
+                    "mutations",
+                    []
+                )
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "手动变异失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "mutations":
+                []
+        })
+
+
+@app.get(
+    "/api/alpha/mutation-status"
+)
+def mutation_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "latest_mutations":
+            latest_mutations,
+
+        "results":
+            mutation_results
+    })
+
+
+# ============================================================
+# 启动
+# ============================================================
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        app,
+        host=
+            "127.0.0.1",
+        port=
+            8000
+    )
