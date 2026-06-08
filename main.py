@@ -2,10 +2,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+
 from apscheduler.schedulers.background import BackgroundScheduler
+from pydantic import BaseModel
 
 import datetime
 import heapq
+import hmac
 import itertools
 import os
 import random
@@ -15,6 +18,7 @@ import time
 from pathlib import Path
 
 import requests
+
 from dotenv import load_dotenv
 
 from alpha_classifier import classify_alphas
@@ -31,41 +35,31 @@ import universe_manager
 # 曜衡 AI 投研台
 # 研究模拟用途：实盘交易禁用
 #
-# 项目结构：
+# 本轮修改：
 #
-# 玄枢/
-# ├── main.py
-# ├── market_data.py
-# ├── market_signal.py
-# ├── universe_manager.py
-# ├── signal_store.py
-# ├── history_backfill.py
-# ├── alpha_classifier.py
-# ├── alpha_mutator.py
-# ├── .env
-# ├── .gitignore
-# ├── data/
-# │   ├── raw_bars/
-# │   └── signal_history/
-# ├── templates/
-# │   └── dashboard.html
-# └── static/
-#     ├── style.css
-#     └── dashboard.js
+# [新增：管理 Token 保护]
+# 1. 所有会改变系统状态的 POST 接口要求 X-Admin-Token。
+# 2. ADMIN_TOKEN 只允许从 .env 或 Railway Variables 读取。
+# 3. Token 未配置时写接口默认关闭，不允许静默放行。
 #
-# ============================================================
-# 本次修改记录：
+# [新增：实时连接主备切换闭环]
+# 1. 增加 /api/realtime-control/acquire
+# 2. 增加 /api/realtime-control/heartbeat
+# 3. 增加 /api/realtime-control/release
+# 4. 增加 /api/realtime-control/status
+# 5. Railway 与本地 VS Code 可安全交接 Alpaca WebSocket。
 #
-# [新增：自动补漏展示]
-# 1. 为历史分钟线补漏 Scheduler 任务增加固定 ID
-# 2. 增加 get_history_backfill_automation_status()
-# 3. API 返回自动补漏频率与下次预计执行时间
-#
-# 如需撤销本次修改：
-# 1. 删除 get_history_backfill_automation_status()
-# 2. 删除历史补漏 scheduler.add_job() 中的
-#    id="history_backfill_job"
-# 3. 删除 API 返回值中的 automation 字段
+# [保留]
+# - 行情观察
+# - 动态股票池
+# - 市场信号
+# - 信号快照存储
+# - 历史分钟线补漏
+# - Alpha 工厂
+# - 候选扫描器
+# - Alpha 变异器
+# - simulation Dispatcher
+# - 演示 Research Stream
 # ============================================================
 
 
@@ -97,12 +91,7 @@ ENV_FILE = (
 
 
 # ============================================================
-# 自动读取 .env
-#
-# Railway 云端部署时，会优先读取 Railway Variables。
-# 本地运行时，会读取项目根目录中的 .env。
-#
-# 不要将 .env 上传到 GitHub。
+# 环境变量
 # ============================================================
 
 load_dotenv(
@@ -113,58 +102,71 @@ load_dotenv(
 
 # ============================================================
 # Brain 凭证
-#
-# 仅从 .env 或 Railway Variables 读取。
-# Python 文件中不保存真实账号和密码。
 # ============================================================
 
 BRAIN_USERNAME = os.getenv(
     "BRAIN_USERNAME",
     ""
-)
+).strip()
 
 BRAIN_PASSWORD = os.getenv(
     "BRAIN_PASSWORD",
     ""
-)
+).strip()
+
+
+# ============================================================
+# 管理权限
+#
+# ADMIN_TOKEN：
+# - 用于保护 Dashboard 中所有写操作接口。
+# - 前端会在第一次执行写操作时要求输入。
+# - Token 只保存在浏览器当前标签页的 sessionStorage。
+#
+# REALTIME_CONTROL_TOKEN：
+# - 用于本地 VS Code 与 Railway 之间交接实时 WebSocket。
+# - 与 ADMIN_TOKEN 分开管理。
+# ============================================================
+
+ADMIN_TOKEN = os.getenv(
+    "ADMIN_TOKEN",
+    ""
+).strip()
+
+REALTIME_CONTROL_TOKEN = os.getenv(
+    "REALTIME_CONTROL_TOKEN",
+    ""
+).strip()
 
 
 # ============================================================
 # 后台运行参数
 # ============================================================
 
-# Alpha 工厂：每 180 秒生成一轮
 ALPHA_FACTORY_INTERVAL_SECONDS = 180
 
 ALPHA_FACTORY_BATCH_SIZE = 2
 
-# 自动变异器：每 180 秒生成一轮
 AUTO_MUTATOR_INTERVAL_SECONDS = 180
 
 AUTO_MUTATOR_BATCH_SIZE = 10
 
 AUTO_MUTATOR_RECOMMEND_LIMIT = 2
 
-# 候选扫描器：每 300 秒扫描一次
 CANDIDATE_SCANNER_INTERVAL_SECONDS = 300
 
-# 最多每 90 秒向 Brain 送入一个 simulation
 DISPATCH_INTERVAL_SECONDS = 90
 
-# 遇到 Brain 429 或服务异常后，最多重试 4 次
 MAX_DISPATCH_RETRIES = 4
 
-# 首次历史分钟线补漏：启动后延迟 12 秒执行
 INITIAL_BACKFILL_DELAY_SECONDS = 12
 
-# 程序持续运行时，每 6 小时自动补漏一次
 HISTORY_BACKFILL_INTERVAL_SECONDS = (
     6
     * 60
     * 60
 )
 
-# 页面保留记录数量
 MAX_DISPATCH_RESULTS = 50
 
 MAX_FACTORY_RESULTS = 30
@@ -185,14 +187,20 @@ PROGRAM_STARTED_AT = (
 # ============================================================
 
 def now_text():
-    return datetime.datetime.now().strftime(
-        "%Y-%m-%d %H:%M:%S"
+    return (
+        datetime.datetime.now()
+        .strftime(
+            "%Y-%m-%d %H:%M:%S"
+        )
     )
 
 
 def short_time():
-    return datetime.datetime.now().strftime(
-        "%H:%M:%S"
+    return (
+        datetime.datetime.now()
+        .strftime(
+            "%H:%M:%S"
+        )
     )
 
 
@@ -200,17 +208,11 @@ def uptime_seconds():
     return int(
         (
             datetime.datetime.now()
-            - PROGRAM_STARTED_AT
+            -
+            PROGRAM_STARTED_AT
         ).total_seconds()
     )
 
-
-# ============================================================
-# [新增：自动补漏展示]
-#
-# 将带时区的 datetime 统一输出为 UTC ISO 格式。
-# 前端 dashboard.js 会根据浏览器所在地区自动转换为本地时间。
-# ============================================================
 
 def utc_iso_text(
     value
@@ -220,7 +222,8 @@ def utc_iso_text(
 
     if value.tzinfo is None:
         value = value.replace(
-            tzinfo=datetime.timezone.utc
+            tzinfo=
+                datetime.timezone.utc
         )
 
     return (
@@ -325,17 +328,311 @@ def trigger_background(
 
 
 # ============================================================
+# 管理权限工具
+# ============================================================
+
+def admin_token_configured():
+    return bool(
+        ADMIN_TOKEN
+    )
+
+
+def realtime_control_token_configured():
+    return bool(
+        REALTIME_CONTROL_TOKEN
+    )
+
+
+def secure_token_match(
+    provided_token,
+    expected_token
+):
+    provided = str(
+        provided_token
+        or
+        ""
+    ).strip()
+
+    expected = str(
+        expected_token
+        or
+        ""
+    ).strip()
+
+    if not provided:
+        return False
+
+    if not expected:
+        return False
+
+    return hmac.compare_digest(
+        provided,
+        expected
+    )
+
+
+def extract_admin_token(
+    request: Request
+):
+    direct_token = (
+        request
+        .headers
+        .get(
+            "X-Admin-Token",
+            ""
+        )
+        .strip()
+    )
+
+    if direct_token:
+        return direct_token
+
+    authorization = (
+        request
+        .headers
+        .get(
+            "Authorization",
+            ""
+        )
+        .strip()
+    )
+
+    if authorization.lower().startswith(
+        "bearer "
+    ):
+        return authorization[
+            7:
+        ].strip()
+
+    return ""
+
+
+def require_admin_token(
+    request: Request
+):
+    if not admin_token_configured():
+        return JSONResponse(
+            {
+                "ok":
+                    False,
+
+                "message":
+                    "管理写接口尚未启用",
+
+                "detail": (
+                    "Railway Variables 或本地 .env 中 "
+                    "缺少 ADMIN_TOKEN。"
+                )
+            },
+
+            status_code=
+                503
+        )
+
+    provided_token = (
+        extract_admin_token(
+            request
+        )
+    )
+
+    if not secure_token_match(
+        provided_token,
+        ADMIN_TOKEN
+    ):
+        return JSONResponse(
+            {
+                "ok":
+                    False,
+
+                "message":
+                    "管理 Token 无效或尚未提供",
+
+                "detail": (
+                    "写操作已被拒绝。"
+                    "请重新输入正确的 ADMIN_TOKEN。"
+                )
+            },
+
+            status_code=
+                401
+        )
+
+    return None
+
+
+def require_realtime_control_token(
+    provided_token
+):
+    if not realtime_control_token_configured():
+        return JSONResponse(
+            {
+                "ok":
+                    False,
+
+                "message":
+                    "实时连接控制接口尚未启用",
+
+                "detail": (
+                    "Railway Variables 中缺少 "
+                    "REALTIME_CONTROL_TOKEN。"
+                )
+            },
+
+            status_code=
+                503
+        )
+
+    if not secure_token_match(
+        provided_token,
+        REALTIME_CONTROL_TOKEN
+    ):
+        return JSONResponse(
+            {
+                "ok":
+                    False,
+
+                "message":
+                    "实时连接控制 Token 无效"
+            },
+
+            status_code=
+                403
+        )
+
+    return None
+
+
+# ============================================================
+# 对外展示的安全状态
+#
+# 不返回真实 Token。
+# 不公开本地客户端 ID 和云端租约持有者的完整标识。
+# ============================================================
+
+def public_realtime_control_status():
+    raw_status = (
+        market_data
+        .get_realtime_control_status()
+    )
+
+    return {
+        "runtime_mode":
+            raw_status.get(
+                "runtime_mode",
+                "--"
+            ),
+
+        "is_cloud_runtime":
+            raw_status.get(
+                "is_cloud_runtime",
+                False
+            ),
+
+        "is_local_runtime":
+            raw_status.get(
+                "is_local_runtime",
+                False
+            ),
+
+        "control_configured":
+            raw_status.get(
+                "control_configured",
+                False
+            ),
+
+        "cloud_lease_active":
+            raw_status.get(
+                "cloud_lease_active",
+                False
+            ),
+
+        "cloud_lease_expires_at":
+            raw_status.get(
+                "cloud_lease_expires_at",
+                "--"
+            ),
+
+        "cloud_lease_last_message":
+            raw_status.get(
+                "cloud_lease_last_message",
+                "--"
+            ),
+
+        "local_lease_active":
+            raw_status.get(
+                "local_lease_active",
+                False
+            ),
+
+        "local_lease_last_message":
+            raw_status.get(
+                "local_lease_last_message",
+                "--"
+            ),
+
+        "stream_allowed":
+            raw_status.get(
+                "stream_allowed",
+                False
+            ),
+
+        "lease_timeout_seconds":
+            raw_status.get(
+                "lease_timeout_seconds",
+                0
+            ),
+
+        "heartbeat_interval_seconds":
+            raw_status.get(
+                "heartbeat_interval_seconds",
+                0
+            )
+    }
+
+
+def public_market_stream_status():
+    status = (
+        market_data
+        .get_stream_status()
+    )
+
+    clean_status = dict(
+        status
+    )
+
+    clean_status[
+        "realtime_control"
+    ] = (
+        public_realtime_control_status()
+    )
+
+    return clean_status
+
+
+# ============================================================
+# 实时控制请求体
+# ============================================================
+
+class RealtimeControlRequest(
+    BaseModel
+):
+    client_id: str = ""
+
+    token: str = ""
+
+
+# ============================================================
 # Brain Client
 # ============================================================
 
 class BrainClient:
     def __init__(self):
         self.username = (
-            BRAIN_USERNAME.strip()
+            BRAIN_USERNAME
         )
 
         self.password = (
-            BRAIN_PASSWORD.strip()
+            BRAIN_PASSWORD
         )
 
         self.base_url = (
@@ -361,6 +658,8 @@ class BrainClient:
     def credentials_ready(self):
         invalid_values = {
             "",
+            "YOUR_BRAIN_USERNAME",
+            "YOUR_BRAIN_PASSWORD",
             "在这里填写你的 Brain 邮箱",
             "在这里填写你的 Brain 密码"
         }
@@ -400,8 +699,7 @@ class BrainClient:
 
             self.last_detail = (
                 "请在本地 .env 或 Railway Variables 中填写 "
-                "BRAIN_USERNAME 和 BRAIN_PASSWORD，"
-                "然后重新启动程序。"
+                "BRAIN_USERNAME 和 BRAIN_PASSWORD。"
             )
 
             return {
@@ -432,7 +730,8 @@ class BrainClient:
                 response = (
                     self.session.post(
                         f"{self.base_url}/authentication",
-                        timeout=30
+                        timeout=
+                            30
                     )
                 )
 
@@ -797,7 +1096,8 @@ class BrainClient:
                 response = (
                     self.session.get(
                         url,
-                        timeout=30
+                        timeout=
+                            30
                     )
                 )
 
@@ -831,7 +1131,8 @@ class BrainClient:
                     response = (
                         self.session.get(
                             url,
-                            timeout=30
+                            timeout=
+                                30
                         )
                     )
 
@@ -1166,6 +1467,9 @@ runtime_stats = {
 
 # ============================================================
 # 模拟引擎展示数据
+#
+# 注意：
+# 当前为随机演示数据，不代表真实策略收益。
 # ============================================================
 
 portfolio = {
@@ -1288,7 +1592,8 @@ class SimulationDispatcher:
 
         due_at = (
             time.time()
-            + delay_seconds
+            +
+            delay_seconds
         )
 
         with self.condition:
@@ -1359,7 +1664,8 @@ class SimulationDispatcher:
 
                 wait_seconds = (
                     due_at
-                    - time.time()
+                    -
+                    time.time()
                 )
 
                 if wait_seconds > 0:
@@ -1378,7 +1684,8 @@ class SimulationDispatcher:
                 0,
 
                 self.next_allowed_at
-                - time.time()
+                -
+                time.time()
             )
 
             if gap_wait > 0:
@@ -1424,7 +1731,8 @@ class SimulationDispatcher:
 
             self.next_allowed_at = (
                 time.time()
-                + DISPATCH_INTERVAL_SECONDS
+                +
+                DISPATCH_INTERVAL_SECONDS
             )
 
             record = {
@@ -1496,8 +1804,11 @@ class SimulationDispatcher:
                     900,
 
                     DISPATCH_INTERVAL_SECONDS
-                    * (
-                        2 ** attempt
+                    *
+                    (
+                        2
+                        **
+                        attempt
                     )
                 )
 
@@ -1633,11 +1944,13 @@ def start_market_data_background():
 
 def market_snapshot_rows():
     snapshot = (
-        market_data.get_market_snapshot()
+        market_data
+        .get_market_snapshot()
     )
 
     symbols = (
-        universe_manager.get_scan_universe()
+        universe_manager
+        .get_scan_universe()
     )
 
     if not symbols:
@@ -1728,7 +2041,7 @@ def market_snapshot_rows():
 
 
 # ============================================================
-# 模拟引擎
+# 模拟演示引擎
 # ============================================================
 
 def run_engine():
@@ -1794,7 +2107,10 @@ def run_engine():
         portfolio[
             "今日收益"
         ]
-        + pnl * 0.08,
+        +
+        pnl
+        *
+        0.08,
         2
     )
 
@@ -1804,7 +2120,10 @@ def run_engine():
         portfolio[
             "累计收益"
         ]
-        + pnl * 0.03,
+        +
+        pnl
+        *
+        0.03,
         2
     )
 
@@ -1851,7 +2170,8 @@ def generate_expression_batch(
 
     for _ in range(
         batch_size
-        * 10
+        *
+        10
     ):
         field = random.choice(
             fields
@@ -1895,7 +2215,8 @@ def run_alpha_factory():
         return
 
     acquired = (
-        factory_run_lock.acquire(
+        factory_run_lock
+        .acquire(
             blocking=
                 False
         )
@@ -2120,7 +2441,8 @@ def run_candidate_scanner():
         return
 
     acquired = (
-        scanner_run_lock.acquire(
+        scanner_run_lock
+        .acquire(
             blocking=
                 False
         )
@@ -2154,7 +2476,8 @@ def generate_mutation_round():
     ])
 
     result = (
-        mutator.generate_mutation_batch(
+        mutator
+        .generate_mutation_batch(
             base_expression,
 
             max_count=
@@ -2193,7 +2516,8 @@ def run_auto_mutator():
         return
 
     acquired = (
-        mutator_run_lock.acquire(
+        mutator_run_lock
+        .acquire(
             blocking=
                 False
         )
@@ -2376,19 +2700,6 @@ def run_auto_mutator():
 
 # ============================================================
 # signal_store 接入
-#
-# 注意：
-# signal_store.py 中实际函数名称为：
-#
-# configure_providers(
-#     get_snapshot,
-#     get_summary=None,
-#     get_status=None
-# )
-#
-# save_signal_snapshot()
-# load_history()
-# get_symbol_history()
 # ============================================================
 
 def configure_signal_store():
@@ -2628,16 +2939,6 @@ scheduler.add_job(
         True
 )
 
-# ============================================================
-# [新增：自动补漏展示]
-#
-# 增加固定 ID：
-# id="history_backfill_job"
-#
-# 原有运行机制不变：
-# 每 6 小时自动执行一次补漏。
-# ============================================================
-
 scheduler.add_job(
     run_history_backfill,
     "interval",
@@ -2653,16 +2954,7 @@ scheduler.add_job(
 
 
 # ============================================================
-# [新增：自动补漏展示]
-#
-# 返回自动补漏任务的状态：
-# 1. 是否已注册
-# 2. Scheduler 是否运行
-# 3. 首次补漏延迟
-# 4. 自动补漏频率
-# 5. 下次预计执行时间
-#
-# 只用于网页展示，不改变原有自动补漏逻辑。
+# 自动补漏展示
 # ============================================================
 
 def get_history_backfill_automation_status():
@@ -2672,7 +2964,8 @@ def get_history_backfill_automation_status():
 
     try:
         job = (
-            scheduler.get_job(
+            scheduler
+            .get_job(
                 "history_backfill_job"
             )
         )
@@ -2713,7 +3006,8 @@ def get_history_backfill_automation_status():
         "interval_hours":
             round(
                 HISTORY_BACKFILL_INTERVAL_SECONDS
-                / 3600,
+                /
+                3600,
                 2
             ),
 
@@ -2724,9 +3018,6 @@ def get_history_backfill_automation_status():
 
 # ============================================================
 # 系统统一启动
-#
-# 本地与 Railway 均只需要启动 main.py。
-# 不需要单独启动其他模块。
 # ============================================================
 
 def start_system_components():
@@ -2776,6 +3067,28 @@ def start_system_components():
 
     print(
         ">>> 历史分钟线补漏将在后台自动执行"
+    )
+
+    print(
+        ">>> 管理写接口保护：",
+        (
+            "已启用"
+
+            if admin_token_configured()
+
+            else "未配置 ADMIN_TOKEN，写接口默认关闭"
+        )
+    )
+
+    print(
+        ">>> 实时连接控制接口：",
+        (
+            "已启用"
+
+            if realtime_control_token_configured()
+
+            else "未配置 REALTIME_CONTROL_TOKEN"
+        )
     )
 
     print("=" * 76)
@@ -2836,7 +3149,32 @@ def runtime():
             research_stream,
 
         "engine_enabled":
-            engine_enabled
+            engine_enabled,
+
+        "demo_mode":
+            True,
+
+        "demo_message":
+            "当前 Research Stream 为随机演示数据，不代表真实策略输出"
+    })
+
+
+@app.get(
+    "/api/security/status"
+)
+def security_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "admin_token_configured":
+            admin_token_configured(),
+
+        "realtime_control_token_configured":
+            realtime_control_token_configured(),
+
+        "write_api_protected":
+            True
     })
 
 
@@ -2869,6 +3207,17 @@ def system_status():
         "auto_mutator_enabled":
             auto_mutator_enabled,
 
+        "security": {
+            "admin_token_configured":
+                admin_token_configured(),
+
+            "realtime_control_token_configured":
+                realtime_control_token_configured(),
+
+            "write_api_protected":
+                True
+        },
+
         "dispatcher": {
             "interval_seconds":
                 DISPATCH_INTERVAL_SECONDS,
@@ -2884,17 +3233,21 @@ def system_status():
         },
 
         "universe":
-            universe_manager.get_universe_status(),
+            universe_manager
+            .get_universe_status(),
 
         "signal_store":
             get_signal_store_status(),
 
         "history_backfill":
-            history_backfill.get_backfill_status(),
+            history_backfill
+            .get_backfill_status(),
 
-        # [新增：自动补漏展示]
         "history_backfill_automation":
             get_history_backfill_automation_status(),
+
+        "realtime_control":
+            public_realtime_control_status(),
 
         "stats":
             runtime_stats
@@ -2914,23 +3267,38 @@ def universe_status():
             True,
 
         "status":
-            universe_manager.get_universe_status(),
+            universe_manager
+            .get_universe_status(),
 
         "groups":
-            universe_manager.get_universe_groups(),
+            universe_manager
+            .get_universe_groups(),
 
         "symbols":
-            universe_manager.get_scan_universe()
+            universe_manager
+            .get_scan_universe()
     })
 
 
 @app.post(
     "/api/universe/refresh"
 )
-def universe_refresh():
+def universe_refresh(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     try:
         result = (
-            universe_manager.refresh_universe()
+            universe_manager
+            .refresh_universe()
         )
 
         snapshot_result = (
@@ -2993,13 +3361,15 @@ def market_status():
             market_thread_started,
 
         "credentials_ready":
-            market_data.credentials_ready(),
+            market_data
+            .credentials_ready(),
 
         "status":
-            market_data.get_stream_status(),
+            public_market_stream_status(),
 
         "universe":
-            universe_manager.get_universe_status()
+            universe_manager
+            .get_universe_status()
     })
 
 
@@ -3042,7 +3412,7 @@ def market_snapshot():
             True,
 
         "status":
-            market_data.get_stream_status(),
+            public_market_stream_status(),
 
         "watchlist_count":
             len(
@@ -3065,14 +3435,27 @@ def market_snapshot():
 @app.post(
     "/api/market/refresh"
 )
-def refresh_market():
+def refresh_market(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     try:
         universe_result = (
-            universe_manager.refresh_universe()
+            universe_manager
+            .refresh_universe()
         )
 
         market_result = (
-            market_data.refresh_market_data()
+            market_data
+            .refresh_market_data()
         )
 
         market_signal.refresh_signals()
@@ -3127,10 +3510,12 @@ def signal_status():
             True,
 
         "status":
-            market_signal.get_signal_engine_status(),
+            market_signal
+            .get_signal_engine_status(),
 
         "summary":
-            market_signal.get_signal_summary(),
+            market_signal
+            .get_signal_summary(),
 
         "store":
             get_signal_store_status()
@@ -3142,7 +3527,8 @@ def signal_status():
 )
 def signal_snapshot():
     rows = (
-        market_signal.get_signal_snapshot()
+        market_signal
+        .get_signal_snapshot()
     )
 
     valid_rows = [
@@ -3183,10 +3569,12 @@ def signal_snapshot():
             ),
 
         "status":
-            market_signal.get_signal_engine_status(),
+            market_signal
+            .get_signal_engine_status(),
 
         "summary":
-            market_signal.get_signal_summary(),
+            market_signal
+            .get_signal_summary(),
 
         "rows":
             valid_rows
@@ -3196,10 +3584,22 @@ def signal_snapshot():
 @app.post(
     "/api/signals/refresh"
 )
-def refresh_signal_snapshot():
+def refresh_signal_snapshot(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     try:
         result = (
-            market_signal.refresh_signals()
+            market_signal
+            .refresh_signals()
         )
 
         valid_rows = [
@@ -3281,9 +3681,21 @@ def refresh_signal_snapshot():
 @app.post(
     "/api/signals/start"
 )
-def start_signal_engine():
+def start_signal_engine(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     signal_result = (
-        market_signal.start_signal_engine()
+        market_signal
+        .start_signal_engine()
     )
 
     store_result = (
@@ -3314,9 +3726,21 @@ def start_signal_engine():
 @app.post(
     "/api/signals/stop"
 )
-def stop_signal_engine():
+def stop_signal_engine(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     return JSONResponse(
-        market_signal.stop_signal_engine()
+        market_signal
+        .stop_signal_engine()
     )
 
 
@@ -3340,7 +3764,18 @@ def signal_store_status():
 @app.post(
     "/api/signal-store/start"
 )
-def signal_store_start():
+def signal_store_start(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     return JSONResponse(
         start_signal_store_engine()
     )
@@ -3349,7 +3784,18 @@ def signal_store_start():
 @app.post(
     "/api/signal-store/stop"
 )
-def signal_store_stop():
+def signal_store_stop(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     return JSONResponse(
         stop_signal_store_engine()
     )
@@ -3358,7 +3804,18 @@ def signal_store_stop():
 @app.post(
     "/api/signal-store/save-now"
 )
-def signal_store_save_now():
+def signal_store_save_now(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     return JSONResponse(
         save_signal_store_snapshot()
     )
@@ -3384,7 +3841,8 @@ def signal_store_recent(
     )
 
     return JSONResponse(
-        signal_store.load_history(
+        signal_store
+        .load_history(
             limit=
                 clean_limit
         )
@@ -3412,11 +3870,14 @@ def signal_store_symbol_history(
     )
 
     return JSONResponse(
-        signal_store.get_symbol_history(
+        signal_store
+        .get_symbol_history(
             symbol=
                 str(
                     symbol
-                ).strip().upper(),
+                )
+                .strip()
+                .upper(),
 
             limit=
                 clean_limit
@@ -3437,9 +3898,9 @@ def history_backfill_status():
             True,
 
         "status":
-            history_backfill.get_backfill_status(),
+            history_backfill
+            .get_backfill_status(),
 
-        # [新增：自动补漏展示]
         "automation":
             get_history_backfill_automation_status()
     })
@@ -3448,7 +3909,18 @@ def history_backfill_status():
 @app.post(
     "/api/history-backfill/run-now"
 )
-def history_backfill_run_now():
+def history_backfill_run_now(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     if history_backfill.get_backfill_status().get(
         "running"
     ):
@@ -3474,13 +3946,167 @@ def history_backfill_run_now():
 
 
 # ============================================================
+# API：Railway 与本地实时连接主备切换
+# ============================================================
+
+@app.get(
+    "/api/realtime-control/status"
+)
+def realtime_control_status(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    return JSONResponse({
+        "ok":
+            True,
+
+        "status":
+            market_data
+            .get_realtime_control_status()
+    })
+
+
+@app.post(
+    "/api/realtime-control/acquire"
+)
+def realtime_control_acquire(
+    payload: RealtimeControlRequest
+):
+    denial = (
+        require_realtime_control_token(
+            payload.token
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    result = (
+        market_data
+        .acquire_cloud_realtime_lease(
+            payload.client_id
+        )
+    )
+
+    return JSONResponse(
+        result,
+
+        status_code=
+            (
+                200
+
+                if result.get(
+                    "ok"
+                )
+
+                else 409
+            )
+    )
+
+
+@app.post(
+    "/api/realtime-control/heartbeat"
+)
+def realtime_control_heartbeat(
+    payload: RealtimeControlRequest
+):
+    denial = (
+        require_realtime_control_token(
+            payload.token
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    result = (
+        market_data
+        .heartbeat_cloud_realtime_lease(
+            payload.client_id
+        )
+    )
+
+    return JSONResponse(
+        result,
+
+        status_code=
+            (
+                200
+
+                if result.get(
+                    "ok"
+                )
+
+                else 409
+            )
+    )
+
+
+@app.post(
+    "/api/realtime-control/release"
+)
+def realtime_control_release(
+    payload: RealtimeControlRequest
+):
+    denial = (
+        require_realtime_control_token(
+            payload.token
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    result = (
+        market_data
+        .release_cloud_realtime_lease(
+            payload.client_id
+        )
+    )
+
+    return JSONResponse(
+        result,
+
+        status_code=
+            (
+                200
+
+                if result.get(
+                    "ok"
+                )
+
+                else 409
+            )
+    )
+
+
+# ============================================================
 # API：Brain
 # ============================================================
 
 @app.post(
     "/api/brain/login"
 )
-def brain_login():
+def brain_login(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     return JSONResponse(
         brain.login()
     )
@@ -3571,11 +4197,22 @@ def brain_alphas():
 @app.post(
     "/api/pipeline/start"
 )
-def start_pipeline():
+def start_pipeline(
+    request: Request
+):
     global pipeline_enabled
     global alpha_factory_enabled
     global candidate_scanner_enabled
     global auto_mutator_enabled
+
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
 
     login_result = (
         brain.login()
@@ -3646,11 +4283,22 @@ def start_pipeline():
 @app.post(
     "/api/pipeline/stop"
 )
-def stop_pipeline():
+def stop_pipeline(
+    request: Request
+):
     global pipeline_enabled
     global alpha_factory_enabled
     global candidate_scanner_enabled
     global auto_mutator_enabled
+
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
 
     pipeline_enabled = (
         False
@@ -3683,14 +4331,25 @@ def stop_pipeline():
 
 
 # ============================================================
-# API：模拟引擎
+# API：模拟演示引擎
 # ============================================================
 
 @app.post(
     "/api/engine/start"
 )
-def start_engine():
+def start_engine(
+    request: Request
+):
     global engine_enabled
+
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
 
     engine_enabled = (
         True
@@ -3700,20 +4359,31 @@ def start_engine():
         "运行状态"
     ] = "运行中"
 
-    return {
+    return JSONResponse({
         "ok":
             True,
 
         "message":
             "模拟引擎已启动"
-    }
+    })
 
 
 @app.post(
     "/api/engine/stop"
 )
-def stop_engine():
+def stop_engine(
+    request: Request
+):
     global engine_enabled
+
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
 
     engine_enabled = (
         False
@@ -3723,13 +4393,13 @@ def stop_engine():
         "运行状态"
     ] = "已暂停"
 
-    return {
+    return JSONResponse({
         "ok":
             True,
 
         "message":
             "模拟引擎已暂停"
-    }
+    })
 
 
 # ============================================================
@@ -3739,8 +4409,19 @@ def stop_engine():
 @app.post(
     "/api/alpha-factory/start"
 )
-def start_alpha_factory():
+def start_alpha_factory(
+    request: Request
+):
     global alpha_factory_enabled
+
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
 
     alpha_factory_enabled = (
         True
@@ -3750,32 +4431,43 @@ def start_alpha_factory():
         run_alpha_factory
     )
 
-    return {
+    return JSONResponse({
         "ok":
             True,
 
         "message":
             "Alpha 工厂已启动"
-    }
+    })
 
 
 @app.post(
     "/api/alpha-factory/stop"
 )
-def stop_alpha_factory():
+def stop_alpha_factory(
+    request: Request
+):
     global alpha_factory_enabled
+
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
 
     alpha_factory_enabled = (
         False
     )
 
-    return {
+    return JSONResponse({
         "ok":
             True,
 
         "message":
             "Alpha 工厂已暂停"
-    }
+    })
 
 
 @app.get(
@@ -3797,7 +4489,18 @@ def alpha_factory_status():
 @app.post(
     "/api/alpha/generate"
 )
-def generate_alpha():
+def generate_alpha(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     batch = (
         generate_expression_batch()
     )
@@ -3834,8 +4537,19 @@ def generate_alpha():
 @app.post(
     "/api/candidate-scanner/start"
 )
-def start_candidate_scanner():
+def start_candidate_scanner(
+    request: Request
+):
     global candidate_scanner_enabled
+
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
 
     candidate_scanner_enabled = (
         True
@@ -3845,32 +4559,43 @@ def start_candidate_scanner():
         run_candidate_scanner
     )
 
-    return {
+    return JSONResponse({
         "ok":
             True,
 
         "message":
             "候选扫描器已启动"
-    }
+    })
 
 
 @app.post(
     "/api/candidate-scanner/stop"
 )
-def stop_candidate_scanner():
+def stop_candidate_scanner(
+    request: Request
+):
     global candidate_scanner_enabled
+
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
 
     candidate_scanner_enabled = (
         False
     )
 
-    return {
+    return JSONResponse({
         "ok":
             True,
 
         "message":
             "候选扫描器已暂停"
-    }
+    })
 
 
 @app.get(
@@ -3897,7 +4622,18 @@ def candidate_scanner_status():
 @app.post(
     "/api/candidate-scanner/scan-now"
 )
-def candidate_scanner_scan_now():
+def candidate_scanner_scan_now(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     return JSONResponse(
         scan_submit_candidates()
     )
@@ -3910,8 +4646,19 @@ def candidate_scanner_scan_now():
 @app.post(
     "/api/auto-mutator/start"
 )
-def start_auto_mutator():
+def start_auto_mutator(
+    request: Request
+):
     global auto_mutator_enabled
+
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
 
     auto_mutator_enabled = (
         True
@@ -3921,32 +4668,43 @@ def start_auto_mutator():
         run_auto_mutator
     )
 
-    return {
+    return JSONResponse({
         "ok":
             True,
 
         "message":
             "自动变异器已启动"
-    }
+    })
 
 
 @app.post(
     "/api/auto-mutator/stop"
 )
-def stop_auto_mutator():
+def stop_auto_mutator(
+    request: Request
+):
     global auto_mutator_enabled
+
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
 
     auto_mutator_enabled = (
         False
     )
 
-    return {
+    return JSONResponse({
         "ok":
             True,
 
         "message":
             "自动变异器已暂停"
-    }
+    })
 
 
 @app.get(
@@ -3968,7 +4726,18 @@ def auto_mutator_status():
 @app.post(
     "/api/alpha/mutate"
 )
-def mutate_alpha():
+def mutate_alpha(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
     try:
         result = (
             generate_mutation_round()

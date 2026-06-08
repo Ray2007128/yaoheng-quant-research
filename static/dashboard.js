@@ -1,9 +1,39 @@
 /* ==========================================================
    曜衡 AI 投研台
    Dashboard 前端逻辑
+
+   本轮新增：
+   1. 所有写操作携带 X-Admin-Token
+   2. ADMIN_TOKEN 仅保存于当前标签页 sessionStorage
+   3. 401 后自动清除旧 Token 并允许重新输入
+   4. 请求超时、HTTP 状态码与非 JSON 错误处理
+   5. 轮询防重入
+   6. 写操作防重复提交
+   7. 候选复制按钮安全绑定
+   8. 历史补漏状态未知展示
+   9. Dispatcher 状态区分
+   10. 随机演示数据提示
    ========================================================== */
 
-let cachedCandidates = []
+
+let cachedCandidates = [];
+
+
+/* ==========================================================
+   常量与运行状态
+   ========================================================== */
+
+const ADMIN_TOKEN_STORAGE_KEY =
+    "yaoheng_admin_token";
+
+const DEFAULT_REQUEST_TIMEOUT_MS =
+    15000;
+
+const requestLocks =
+    new Map();
+
+const actionLocks =
+    new Set();
 
 
 /* ==========================================================
@@ -14,14 +44,34 @@ function esc(value){
     const div =
         document.createElement(
             "div"
-        )
+        );
 
     div.innerText =
         String(
             value ?? ""
-        )
+        );
 
-    return div.innerHTML
+    return div.innerHTML;
+}
+
+
+function safeText(
+    value,
+    fallback="--"
+){
+    if(
+        value === null
+        ||
+        value === undefined
+        ||
+        value === ""
+    ){
+        return fallback;
+    }
+
+    return String(
+        value
+    );
 }
 
 
@@ -34,23 +84,28 @@ function showView(
             ".view"
         )
         .forEach(
-            item =>
-                item.classList.remove(
-                    "active"
-                )
-        )
+            item => {
+                item
+                    .classList
+                    .remove(
+                        "active"
+                    );
+            }
+        );
 
     const targetView =
         document.getElementById(
             "view-" + name
-        )
+        );
 
     if(
         targetView
     ){
-        targetView.classList.add(
-            "active"
-        )
+        targetView
+            .classList
+            .add(
+                "active"
+            );
     }
 
     document
@@ -58,24 +113,47 @@ function showView(
             ".menu-item"
         )
         .forEach(
-            item =>
-                item.classList.remove(
-                    "active"
-                )
-        )
+            item => {
+                item
+                    .classList
+                    .remove(
+                        "active"
+                    );
+            }
+        );
 
     if(
         element
     ){
-        element.classList.add(
-            "active"
-        )
+        element
+            .classList
+            .add(
+                "active"
+            );
     }
 
     if(
         name === "history"
     ){
-        loadHistoryDashboard()
+        loadHistoryDashboard();
+    }
+
+    if(
+        name === "library"
+    ){
+        loadAlphas();
+    }
+
+    if(
+        name === "scanner"
+    ){
+        loadCandidates();
+    }
+
+    if(
+        name === "mutator"
+    ){
+        loadMutations();
     }
 }
 
@@ -88,12 +166,12 @@ function statusHtml(
     const state =
         enabled
             ? "running"
-            : "stopped"
+            : "stopped";
 
     const label =
         enabled
             ? "运行中"
-            : "已暂停"
+            : "已暂停";
 
     return `
         <span class="dot ${state}">
@@ -110,7 +188,7 @@ function statusHtml(
         <span>
             ${esc(detail)}
         </span>
-    `
+    `;
 }
 
 
@@ -120,47 +198,47 @@ function formatUptime(
     const total =
         Number(
             seconds || 0
-        )
+        );
 
     const hours =
         Math.floor(
             total / 3600
-        )
+        );
 
     const minutes =
         Math.floor(
             (
                 total % 3600
             )
-            / 60
-        )
+            /
+            60
+        );
 
     const secs =
-        total % 60
+        Math.floor(
+            total % 60
+        );
 
     return (
         `${hours}h `
-        + `${minutes}m `
-        + `${secs}s`
-    )
+        +
+        `${minutes}m `
+        +
+        `${secs}s`
+    );
 }
 
 
 /*
-Railway 默认使用 UTC 时间。
+Railway 默认通常使用 UTC 时间。
 
-后端目前存在两种常见时间格式：
+后端当前存在两种常见时间格式：
 
 1. 2026-06-06 10:51:44
 2. 2026-06-06T10:51:44.123456Z
 
-如果时间中没有明确时区，
-这里会按照 UTC 解析，
-再自动转换成当前浏览器所在设备的本地时间。
-
-因此：
-- 在中国打开网页：显示北京时间
-- 在英国打开网页：显示英国当地时间
+无明确时区的 datetime 暂时按照 UTC 解析。
+后续会继续统一后端时间格式。
 */
 function formatLocalTime(
     value,
@@ -171,34 +249,28 @@ function formatLocalTime(
         ||
         value === "--"
     ){
-        return emptyText
+        return emptyText;
     }
 
     const originalValue =
         String(
             value
-        ).trim()
+        ).trim();
 
     /*
-    只有时分秒，没有日期。
-    无法可靠换算时区，原样返回。
+    只有时分秒，没有日期时无法可靠换算时区。
     */
     if(
         /^\d{2}:\d{2}:\d{2}$/.test(
             originalValue
         )
     ){
-        return originalValue
+        return originalValue;
     }
 
     let parseValue =
-        originalValue
+        originalValue;
 
-    /*
-    Railway 中常见的无时区格式：
-    2026-06-06 10:51:44
-    默认按 UTC 处理。
-    */
     if(
         /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(
             parseValue
@@ -211,14 +283,9 @@ function formatLocalTime(
                     "T"
                 )
             +
-            "Z"
+            "Z";
     }
 
-    /*
-    ISO 格式但没有 Z 或 UTC 偏移量：
-    2026-06-06T10:51:44
-    同样默认按 UTC 处理。
-    */
     else if(
         /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(
             parseValue
@@ -227,20 +294,20 @@ function formatLocalTime(
         parseValue =
             parseValue
             +
-            "Z"
+            "Z";
     }
 
     const parsedDate =
         new Date(
             parseValue
-        )
+        );
 
     if(
         Number.isNaN(
             parsedDate.getTime()
         )
     ){
-        return originalValue
+        return originalValue;
     }
 
     return parsedDate.toLocaleString(
@@ -268,64 +335,51 @@ function formatLocalTime(
             hour12:
                 false
         }
-    )
+    );
 }
 
 
 function friendlyTime(
     value,
-    emptyText
+    emptyText="--"
 ){
     return formatLocalTime(
         value,
         emptyText
-    )
+    );
 }
 
 
 function friendlyError(
-    firstError,
-    secondError
+    ...errors
 ){
-    const firstOk =
-        !firstError
-        ||
-        firstError === "--"
-
-    const secondOk =
-        !secondError
-        ||
-        secondError === "--"
-
-    if(
-        firstOk
-        &&
-        secondOk
-    ){
-        return "暂无异常"
-    }
-
-    const messages = []
+    const messages =
+        errors
+            .filter(
+                item => {
+                    return (
+                        item
+                        &&
+                        item !== "--"
+                    );
+                }
+            )
+            .map(
+                item =>
+                    String(
+                        item
+                    )
+            );
 
     if(
-        !firstOk
+        messages.length === 0
     ){
-        messages.push(
-            firstError
-        )
-    }
-
-    if(
-        !secondOk
-    ){
-        messages.push(
-            secondError
-        )
+        return "暂无异常";
     }
 
     return messages.join(
         " | "
-    )
+    );
 }
 
 
@@ -337,7 +391,7 @@ function signalBadgeClass(
         ||
         value === "短线转强"
     ){
-        return "green"
+        return "green";
     }
 
     if(
@@ -345,10 +399,10 @@ function signalBadgeClass(
         ||
         value === "短线转弱"
     ){
-        return "red"
+        return "red";
     }
 
-    return "blue"
+    return "blue";
 }
 
 
@@ -358,16 +412,16 @@ function riskBadgeClass(
     if(
         value === "高波动"
     ){
-        return "red"
+        return "red";
     }
 
     if(
         value === "波动偏高"
     ){
-        return "amber"
+        return "amber";
     }
 
-    return "green"
+    return "green";
 }
 
 
@@ -377,22 +431,28 @@ function categoryClass(
     if(
         category === "已提交 Alpha"
     ){
-        return "green"
+        return "green";
+    }
+
+    if(
+        category === "可提交候选"
+    ){
+        return "purple";
     }
 
     if(
         category === "可用 Alpha"
     ){
-        return "blue"
+        return "blue";
     }
 
     if(
         category === "潜力 Alpha"
     ){
-        return "amber"
+        return "amber";
     }
 
-    return "red"
+    return "red";
 }
 
 
@@ -404,7 +464,7 @@ function normalizeRows(
             data
         )
     ){
-        return data
+        return data;
     }
 
     if(
@@ -414,7 +474,7 @@ function normalizeRows(
             data.rows
         )
     ){
-        return data.rows
+        return data.rows;
     }
 
     if(
@@ -424,7 +484,7 @@ function normalizeRows(
             data.snapshots
         )
     ){
-        return data.snapshots
+        return data.snapshots;
     }
 
     if(
@@ -434,10 +494,206 @@ function normalizeRows(
             data.history
         )
     ){
-        return data.history
+        return data.history;
     }
 
-    return []
+    return [];
+}
+
+
+function realtimeControlLabel(
+    realtimeControl
+){
+    const status =
+        realtimeControl
+        ||
+        {};
+
+    if(
+        status.cloud_lease_active
+    ){
+        return "本地开发环境临时接管实时连接";
+    }
+
+    if(
+        status.is_cloud_runtime
+    ){
+        return "Railway 云端持有实时连接";
+    }
+
+    if(
+        status.is_local_runtime
+    ){
+        return "本地环境运行";
+    }
+
+    return "实时连接状态未知";
+}
+
+
+function dispatcherBadge(
+    item
+){
+    if(
+        item.ok
+    ){
+        return {
+            className:
+                "green",
+
+            text:
+                "成功"
+        };
+    }
+
+    const message =
+        String(
+            item.message
+            ||
+            ""
+        );
+
+    if(
+        message.includes(
+            "永久失败"
+        )
+    ){
+        return {
+            className:
+                "red",
+
+            text:
+                "永久失败"
+        };
+    }
+
+    if(
+        message.includes(
+            "重试"
+        )
+    ){
+        return {
+            className:
+                "amber",
+
+            text:
+                "等待重试"
+        };
+    }
+
+    return {
+        className:
+            "red",
+
+        text:
+            "失败"
+    };
+}
+
+
+/* ==========================================================
+   管理 Token
+   ========================================================== */
+
+function getStoredAdminToken(){
+    try{
+        return (
+            sessionStorage
+                .getItem(
+                    ADMIN_TOKEN_STORAGE_KEY
+                )
+            ||
+            ""
+        ).trim();
+
+    }catch(error){
+        return "";
+    }
+}
+
+
+function storeAdminToken(
+    token
+){
+    const cleanToken =
+        String(
+            token
+            ||
+            ""
+        ).trim();
+
+    if(
+        !cleanToken
+    ){
+        return;
+    }
+
+    try{
+        sessionStorage
+            .setItem(
+                ADMIN_TOKEN_STORAGE_KEY,
+                cleanToken
+            );
+
+    }catch(error){
+        console.warn(
+            "无法保存 ADMIN_TOKEN 到 sessionStorage：",
+            error
+        );
+    }
+}
+
+
+function clearStoredAdminToken(){
+    try{
+        sessionStorage
+            .removeItem(
+                ADMIN_TOKEN_STORAGE_KEY
+            );
+
+    }catch(error){
+        console.warn(
+            "无法清除 ADMIN_TOKEN：",
+            error
+        );
+    }
+}
+
+
+function promptForAdminToken(
+    message=(
+        "请输入曜衡投研台 ADMIN_TOKEN。\n\n"
+        +
+        "Token 仅保存在当前浏览器标签页中，"
+        +
+        "关闭标签页后会自动清除。"
+    )
+){
+    const value =
+        window.prompt(
+            message
+        );
+
+    if(
+        value === null
+    ){
+        return "";
+    }
+
+    const token =
+        String(
+            value
+        ).trim();
+
+    if(
+        token
+    ){
+        storeAdminToken(
+            token
+        );
+    }
+
+    return token;
 }
 
 
@@ -449,22 +705,166 @@ async function fetchJson(
     url,
     options={}
 ){
+    const timeoutMs =
+        Number(
+            options.timeoutMs
+            ||
+            DEFAULT_REQUEST_TIMEOUT_MS
+        );
+
+    const controller =
+        new AbortController();
+
+    const timeoutId =
+        setTimeout(
+            () => {
+                controller.abort();
+            },
+
+            timeoutMs
+        );
+
+    const requestOptions = {
+        ...options,
+
+        headers: {
+            "Accept":
+                "application/json",
+
+            ...(
+                options.headers
+                ||
+                {}
+            )
+        },
+
+        signal:
+            controller.signal
+    };
+
+    delete requestOptions.timeoutMs;
+
     try{
         const response =
             await fetch(
                 url,
-                options
-            )
+                requestOptions
+            );
 
-        const data =
-            await response.json()
+        const rawText =
+            await response.text();
 
-        return data
+        let data;
+
+        try{
+            data =
+                rawText
+
+                    ? JSON.parse(
+                        rawText
+                    )
+
+                    : {};
+
+        }catch(error){
+            data = {
+                detail:
+                    rawText
+                        .slice(
+                            0,
+                            1000
+                        )
+            };
+        }
+
+        if(
+            !response.ok
+        ){
+            if(
+                data
+                &&
+                typeof data === "object"
+                &&
+                !Array.isArray(
+                    data
+                )
+            ){
+                return {
+                    ...data,
+
+                    ok:
+                        false,
+
+                    status_code:
+                        response.status,
+
+                    message:
+                        data.message
+                        ||
+                        (
+                            "请求失败，HTTP "
+                            +
+                            response.status
+                        )
+                };
+            }
+
+            return {
+                ok:
+                    false,
+
+                status_code:
+                    response.status,
+
+                message:
+                    (
+                        "请求失败，HTTP "
+                        +
+                        response.status
+                    ),
+
+                detail:
+                    rawText
+                        .slice(
+                            0,
+                            1000
+                        )
+            };
+        }
+
+        return data;
 
     }catch(error){
+        if(
+            error
+            &&
+            error.name === "AbortError"
+        ){
+            return {
+                ok:
+                    false,
+
+                status_code:
+                    null,
+
+                message:
+                    "请求超时",
+
+                detail:
+                    (
+                        `${url} 超过 `
+                        +
+                        `${timeoutMs} ms 未返回`
+                    )
+            };
+        }
+
         return {
             ok:
                 false,
+
+            status_code:
+                null,
 
             message:
                 "前端请求失败",
@@ -473,7 +873,201 @@ async function fetchJson(
                 String(
                     error
                 )
+        };
+
+    }finally{
+        clearTimeout(
+            timeoutId
+        );
+    }
+}
+
+
+async function runSingleFlight(
+    key,
+    task
+){
+    if(
+        requestLocks.has(
+            key
+        )
+    ){
+        return requestLocks.get(
+            key
+        );
+    }
+
+    const promise =
+        (
+            async () => {
+                try{
+                    return await task();
+
+                }finally{
+                    requestLocks.delete(
+                        key
+                    );
+                }
+            }
+        )();
+
+    requestLocks.set(
+        key,
+        promise
+    );
+
+    return promise;
+}
+
+
+async function fetchJsonSingleFlight(
+    url,
+    options={}
+){
+    const method =
+        String(
+            options.method
+            ||
+            "GET"
+        ).toUpperCase();
+
+    const key =
+        `${method}:${url}`;
+
+    return runSingleFlight(
+        key,
+
+        () => {
+            return fetchJson(
+                url,
+                options
+            );
         }
+    );
+}
+
+
+async function fetchAdminJson(
+    url,
+    options={},
+    allowRetry=true
+){
+    let token =
+        getStoredAdminToken();
+
+    if(
+        !token
+    ){
+        token =
+            promptForAdminToken();
+    }
+
+    if(
+        !token
+    ){
+        return {
+            ok:
+                false,
+
+            cancelled:
+                true,
+
+            message:
+                "操作已取消：未提供管理 Token"
+        };
+    }
+
+    const data =
+        await fetchJson(
+            url,
+
+            {
+                ...options,
+
+                headers: {
+                    ...(
+                        options.headers
+                        ||
+                        {}
+                    ),
+
+                    "X-Admin-Token":
+                        token
+                }
+            }
+        );
+
+    if(
+        data
+        &&
+        data.status_code === 401
+        &&
+        allowRetry
+    ){
+        clearStoredAdminToken();
+
+        alert(
+            "管理 Token 无效或已经更新，请重新输入。"
+        );
+
+        const newToken =
+            promptForAdminToken(
+                "请重新输入曜衡投研台 ADMIN_TOKEN。"
+            );
+
+        if(
+            !newToken
+        ){
+            return data;
+        }
+
+        return fetchAdminJson(
+            url,
+            options,
+            false
+        );
+    }
+
+    return data;
+}
+
+
+async function runAdminAction(
+    actionKey,
+    task
+){
+    if(
+        actionLocks.has(
+            actionKey
+        )
+    ){
+        alert(
+            "该操作正在处理中，请不要重复点击。"
+        );
+
+        return {
+            ok:
+                false,
+
+            busy:
+                true,
+
+            message:
+                "操作正在处理中"
+        };
+    }
+
+    actionLocks.add(
+        actionKey
+    );
+
+    try{
+        return await task();
+
+    }finally{
+        actionLocks.delete(
+            actionKey
+        );
     }
 }
 
@@ -481,25 +1075,31 @@ async function fetchJson(
 async function postAndAlert(
     url
 ){
-    const data =
-        await fetchJson(
-            url,
+    return runAdminAction(
+        url,
 
-            {
-                method:
-                    "POST"
-            }
-        )
+        async () => {
+            const data =
+                await fetchAdminJson(
+                    url,
 
-    alert(
-        data.message
-        ||
-        "请求已完成"
-    )
+                    {
+                        method:
+                            "POST"
+                    }
+                );
 
-    await loadSystemStatus()
+            alert(
+                data.message
+                ||
+                "请求已完成"
+            );
 
-    return data
+            await loadSystemStatus();
+
+            return data;
+        }
+    );
 }
 
 
@@ -517,16 +1117,16 @@ async function copyText(
                 String(
                     text
                 )
-            )
+            );
 
         alert(
             "已复制到剪贴板"
-        )
+        );
 
     }catch(error){
         alert(
             "复制失败，请手动复制"
-        )
+        );
     }
 }
 
@@ -536,7 +1136,7 @@ function copyCandidateId(
 ){
     copyText(
         alphaId
-    )
+    );
 }
 
 
@@ -550,27 +1150,30 @@ function copyAllCandidateIds(){
             )
 
             .filter(
-                item =>
-                    item
-                    &&
-                    item !== "--"
-            )
+                item => {
+                    return (
+                        item
+                        &&
+                        item !== "--"
+                    );
+                }
+            );
 
     if(
         ids.length === 0
     ){
         alert(
             "目前没有候选 ID"
-        )
+        );
 
-        return
+        return;
     }
 
     copyText(
         ids.join(
             "\n"
         )
-    )
+    );
 }
 
 
@@ -581,25 +1184,25 @@ function copyAllCandidateIds(){
 async function loginBrain(){
     await postAndAlert(
         "/api/brain/login"
-    )
+    );
 
-    await loadBrainStatus()
+    await loadBrainStatus();
 }
 
 
 async function startPipeline(){
     await postAndAlert(
         "/api/pipeline/start"
-    )
+    );
 
-    await loadBrainStatus()
+    await loadBrainStatus();
 }
 
 
 async function stopPipeline(){
     await postAndAlert(
         "/api/pipeline/stop"
-    )
+    );
 }
 
 
@@ -610,21 +1213,21 @@ async function stopPipeline(){
 async function startFactory(){
     await postAndAlert(
         "/api/alpha-factory/start"
-    )
+    );
 }
 
 
 async function stopFactory(){
     await postAndAlert(
         "/api/alpha-factory/stop"
-    )
+    );
 }
 
 
 async function generateAlpha(){
     await postAndAlert(
         "/api/alpha/generate"
-    )
+    );
 }
 
 
@@ -635,23 +1238,28 @@ async function generateAlpha(){
 async function startScanner(){
     await postAndAlert(
         "/api/candidate-scanner/start"
-    )
+    );
 }
 
 
 async function stopScanner(){
     await postAndAlert(
         "/api/candidate-scanner/stop"
-    )
+    );
 }
 
 
 async function scanCandidatesNow(){
-    await postAndAlert(
-        "/api/candidate-scanner/scan-now"
-    )
+    const data =
+        await postAndAlert(
+            "/api/candidate-scanner/scan-now"
+        );
 
-    await loadCandidates()
+    if(
+        data.ok
+    ){
+        await loadCandidates();
+    }
 }
 
 
@@ -662,14 +1270,14 @@ async function scanCandidatesNow(){
 async function startMutator(){
     await postAndAlert(
         "/api/auto-mutator/start"
-    )
+    );
 }
 
 
 async function stopMutator(){
     await postAndAlert(
         "/api/auto-mutator/stop"
-    )
+    );
 }
 
 
@@ -677,31 +1285,31 @@ async function mutateAlpha(){
     const data =
         await postAndAlert(
             "/api/alpha/mutate"
-        )
+        );
 
     if(
         data.ok
     ){
-        await loadMutations()
+        await loadMutations();
     }
 }
 
 
 /* ==========================================================
-   按钮操作：模拟引擎
+   按钮操作：模拟演示引擎
    ========================================================== */
 
 async function startEngine(){
     await postAndAlert(
         "/api/engine/start"
-    )
+    );
 }
 
 
 async function stopEngine(){
     await postAndAlert(
         "/api/engine/stop"
-    )
+    );
 }
 
 
@@ -710,29 +1318,39 @@ async function stopEngine(){
    ========================================================== */
 
 async function refreshMarketData(){
-    const data =
-        await fetchJson(
-            "/api/market/refresh",
+    await runAdminAction(
+        "/api/market/refresh",
 
-            {
-                method:
-                    "POST"
-            }
-        )
+        async () => {
+            const data =
+                await fetchAdminJson(
+                    "/api/market/refresh",
 
-    alert(
-        data.message
-        ||
-        "行情刷新请求已完成"
-    )
+                    {
+                        method:
+                            "POST",
 
-    await loadMarketData()
+                        timeoutMs:
+                            60000
+                    }
+                );
 
-    await loadSignals()
+            alert(
+                data.message
+                ||
+                "行情刷新请求已完成"
+            );
 
-    await loadSystemStatus()
+            await Promise.all([
+                loadMarketData(),
+                loadSignals(),
+                loadSystemStatus(),
+                loadHistoryDashboard()
+            ]);
 
-    await loadHistoryDashboard()
+            return data;
+        }
+    );
 }
 
 
@@ -741,47 +1359,69 @@ async function refreshMarketData(){
    ========================================================== */
 
 async function startSignalEngine(){
-    await postAndAlert(
-        "/api/signals/start"
-    )
+    const data =
+        await postAndAlert(
+            "/api/signals/start"
+        );
 
-    await loadSignals()
-
-    await loadHistoryDashboard()
+    if(
+        data.ok
+    ){
+        await Promise.all([
+            loadSignals(),
+            loadHistoryDashboard()
+        ]);
+    }
 }
 
 
 async function stopSignalEngine(){
-    await postAndAlert(
-        "/api/signals/stop"
-    )
+    const data =
+        await postAndAlert(
+            "/api/signals/stop"
+        );
 
-    await loadSignals()
+    if(
+        data.ok
+    ){
+        await loadSignals();
+    }
 }
 
 
 async function refreshSignals(){
-    const data =
-        await fetchJson(
-            "/api/signals/refresh",
+    await runAdminAction(
+        "/api/signals/refresh",
 
-            {
-                method:
-                    "POST"
-            }
-        )
+        async () => {
+            const data =
+                await fetchAdminJson(
+                    "/api/signals/refresh",
 
-    alert(
-        data.message
-        ||
-        "信号刷新请求已完成"
-    )
+                    {
+                        method:
+                            "POST",
 
-    await loadSignals()
+                        timeoutMs:
+                            30000
+                    }
+                );
 
-    await loadSystemStatus()
+            alert(
+                data.message
+                ||
+                "信号刷新请求已完成"
+            );
 
-    await loadHistoryDashboard()
+            await Promise.all([
+                loadSignals(),
+                loadSystemStatus(),
+                loadHistoryDashboard()
+            ]);
+
+            return data;
+        }
+    );
 }
 
 
@@ -790,46 +1430,66 @@ async function refreshSignals(){
    ========================================================== */
 
 async function runHistoryBackfillNow(){
-    const data =
-        await fetchJson(
-            "/api/history-backfill/run-now",
+    await runAdminAction(
+        "/api/history-backfill/run-now",
 
-            {
-                method:
-                    "POST"
-            }
-        )
+        async () => {
+            const data =
+                await fetchAdminJson(
+                    "/api/history-backfill/run-now",
 
-    alert(
-        data.message
-        ||
-        "历史补漏任务已经提交"
-    )
+                    {
+                        method:
+                            "POST",
 
-    await loadHistoryBackfillStatus()
+                        timeoutMs:
+                            30000
+                    }
+                );
+
+            alert(
+                data.message
+                ||
+                "历史补漏任务已经提交"
+            );
+
+            await loadHistoryBackfillStatus();
+
+            return data;
+        }
+    );
 }
 
 
 async function saveSignalSnapshotNow(){
-    const data =
-        await fetchJson(
-            "/api/signal-store/save-now",
+    await runAdminAction(
+        "/api/signal-store/save-now",
 
-            {
-                method:
-                    "POST"
-            }
-        )
+        async () => {
+            const data =
+                await fetchAdminJson(
+                    "/api/signal-store/save-now",
 
-    alert(
-        data.message
-        ||
-        "信号快照保存请求已完成"
-    )
+                    {
+                        method:
+                            "POST"
+                    }
+                );
 
-    await loadSignalStoreStatus()
+            alert(
+                data.message
+                ||
+                "信号快照保存请求已完成"
+            );
 
-    await loadRecentSignalHistory()
+            await Promise.all([
+                loadSignalStoreStatus(),
+                loadRecentSignalHistory()
+            ]);
+
+            return data;
+        }
+    );
 }
 
 
@@ -839,19 +1499,36 @@ async function saveSignalSnapshotNow(){
 
 async function loadBrainStatus(){
     const data =
-        await fetchJson(
+        await fetchJsonSingleFlight(
             "/api/brain/status"
-        )
+        );
 
     const element =
         document.getElementById(
             "brainStatus"
-        )
+        );
 
     if(
         !element
     ){
-        return
+        return;
+    }
+
+    if(
+        data.ok === false
+    ){
+        element.innerText =
+            (
+                "读取失败："
+                +
+                (
+                    data.message
+                    ||
+                    "--"
+                )
+            );
+
+        return;
     }
 
     element.innerText =
@@ -860,9 +1537,14 @@ async function loadBrainStatus(){
             ? "已连接 Brain"
 
             : (
-                `未连接：`
-                + `${data.message || "--"}`
-            )
+                "未连接："
+                +
+                (
+                    data.message
+                    ||
+                    "--"
+                )
+            );
 }
 
 
@@ -872,22 +1554,50 @@ async function loadBrainStatus(){
 
 async function loadRuntime(){
     const data =
-        await fetchJson(
+        await fetchJsonSingleFlight(
             "/api/runtime"
-        )
+        );
 
     const stream =
         document.getElementById(
             "stream"
-        )
+        );
 
     if(
         !stream
     ){
-        return
+        return;
     }
 
-    stream.innerHTML = ""
+    stream.innerHTML = "";
+
+    if(
+        data.ok === false
+    ){
+        stream.innerHTML = `
+            <div class="summary-item">
+                读取 Research Stream 失败：
+                ${esc(data.message || "--")}
+            </div>
+        `;
+
+        return;
+    }
+
+    if(
+        data.demo_mode
+    ){
+        stream.innerHTML += `
+            <div class="summary-item">
+                ⚠
+                ${esc(
+                    data.demo_message
+                    ||
+                    "当前为随机演示数据，不代表真实策略输出"
+                )}
+            </div>
+        `;
+    }
 
     ;(
         data.stream
@@ -902,7 +1612,7 @@ async function loadRuntime(){
 
                     ? "green-text"
 
-                    : "red-text"
+                    : "red-text";
 
             stream.innerHTML += `
                 <div class="stream-item">
@@ -935,9 +1645,9 @@ async function loadRuntime(){
                     </div>
 
                 </div>
-            `
+            `;
         }
-    )
+    );
 }
 
 
@@ -947,54 +1657,98 @@ async function loadRuntime(){
 
 async function loadMarketData(){
     const data =
-        await fetchJson(
+        await fetchJsonSingleFlight(
             "/api/market/snapshot"
-        )
+        );
 
     const status =
         data.status
         ||
-        {}
+        {};
+
+    const realtimeControl =
+        status.realtime_control
+        ||
+        {};
 
     const marketConnected =
         document.getElementById(
             "marketConnected"
-        )
+        );
 
     const marketAuthenticated =
         document.getElementById(
             "marketAuthenticated"
-        )
+        );
 
     const marketWatchlist =
         document.getElementById(
             "marketWatchlist"
-        )
+        );
 
     const marketReady =
         document.getElementById(
             "marketReady"
-        )
+        );
 
     const marketMessage =
         document.getElementById(
             "marketMessage"
-        )
+        );
 
     const marketHistoryRefresh =
         document.getElementById(
             "marketHistoryRefresh"
-        )
+        );
 
     const marketRealtimeUpdate =
         document.getElementById(
             "marketRealtimeUpdate"
-        )
+        );
 
     const marketError =
         document.getElementById(
             "marketError"
-        )
+        );
+
+    if(
+        data.ok === false
+    ){
+        if(
+            marketMessage
+        ){
+            marketMessage.innerText =
+                (
+                    "状态：读取行情失败："
+                    +
+                    (
+                        data.message
+                        ||
+                        "--"
+                    )
+                );
+        }
+
+        const table =
+            document.getElementById(
+                "marketTable"
+            );
+
+        if(
+            table
+        ){
+            table.innerHTML = `
+                <tr>
+                    <td colspan="10">
+                        读取行情失败：
+                        ${esc(data.message || "--")}
+                    </td>
+                </tr>
+            `;
+        }
+
+        return;
+    }
 
     if(
         marketConnected
@@ -1004,7 +1758,7 @@ async function loadMarketData(){
 
                 ? "已连接"
 
-                : "未连接"
+                : "未连接";
     }
 
     if(
@@ -1015,7 +1769,7 @@ async function loadMarketData(){
 
                 ? "已认证"
 
-                : "未认证"
+                : "未认证";
     }
 
     if(
@@ -1024,7 +1778,7 @@ async function loadMarketData(){
         marketWatchlist.innerText =
             data.watchlist_count
             ||
-            0
+            0;
     }
 
     if(
@@ -1033,7 +1787,7 @@ async function loadMarketData(){
         marketReady.innerText =
             data.ready_count
             ||
-            0
+            0;
     }
 
     if(
@@ -1048,7 +1802,13 @@ async function loadMarketData(){
                     ||
                     "--"
                 )
-            )
+                +
+                " ｜ 实时控制："
+                +
+                realtimeControlLabel(
+                    realtimeControl
+                )
+            );
     }
 
     if(
@@ -1063,7 +1823,7 @@ async function loadMarketData(){
 
                     "等待首次刷新"
                 )
-            )
+            );
     }
 
     if(
@@ -1078,7 +1838,7 @@ async function loadMarketData(){
 
                     "等待实时分钟线"
                 )
-            )
+            );
     }
 
     if(
@@ -1091,28 +1851,30 @@ async function loadMarketData(){
                 friendlyError(
                     status.last_error,
 
-                    status.history_last_error
+                    status.history_last_error,
+
+                    status.dynamic_snapshot_last_error
                 )
-            )
+            );
     }
 
     const table =
         document.getElementById(
             "marketTable"
-        )
+        );
 
     if(
         !table
     ){
-        return
+        return;
     }
 
-    table.innerHTML = ""
+    table.innerHTML = "";
 
     const rows =
         data.rows
         ||
-        []
+        [];
 
     if(
         rows.length === 0
@@ -1123,9 +1885,9 @@ async function loadMarketData(){
                     等待行情初始化
                 </td>
             </tr>
-        `
+        `;
 
-        return
+        return;
     }
 
     rows.forEach(
@@ -1137,7 +1899,7 @@ async function loadMarketData(){
 
                     ? "green-text"
 
-                    : "red-text"
+                    : "red-text";
 
             table.innerHTML += `
                 <tr>
@@ -1190,9 +1952,9 @@ async function loadMarketData(){
                     </td>
 
                 </tr>
-            `
+            `;
         }
-    )
+    );
 }
 
 
@@ -1202,19 +1964,63 @@ async function loadMarketData(){
 
 async function loadSignals(){
     const data =
-        await fetchJson(
+        await fetchJsonSingleFlight(
             "/api/signals/snapshot"
-        )
+        );
 
     const status =
         data.status
         ||
-        {}
+        {};
 
     const summary =
         data.summary
         ||
-        {}
+        {};
+
+    const table =
+        document.getElementById(
+            "signalTable"
+        );
+
+    const signalMessage =
+        document.getElementById(
+            "signalMessage"
+        );
+
+    if(
+        data.ok === false
+    ){
+        if(
+            signalMessage
+        ){
+            signalMessage.innerText =
+                (
+                    "状态：读取信号失败："
+                    +
+                    (
+                        data.message
+                        ||
+                        "--"
+                    )
+                );
+        }
+
+        if(
+            table
+        ){
+            table.innerHTML = `
+                <tr>
+                    <td colspan="12">
+                        读取市场信号失败：
+                        ${esc(data.message || "--")}
+                    </td>
+                </tr>
+            `;
+        }
+
+        return;
+    }
 
     const valueMap = {
         signalTotal:
@@ -1246,7 +2052,7 @@ async function loadSignals(){
             summary.near_low_count
             ||
             0
-    }
+    };
 
     Object
         .entries(
@@ -1262,21 +2068,21 @@ async function loadSignals(){
                 const element =
                     document.getElementById(
                         id
-                    )
+                    );
 
                 if(
                     element
                 ){
                     element.innerText =
-                        value
+                        value;
                 }
             }
-        )
+        );
 
     const signalLastRefresh =
         document.getElementById(
             "signalLastRefresh"
-        )
+        );
 
     if(
         signalLastRefresh
@@ -1286,13 +2092,13 @@ async function loadSignals(){
                 status.last_refresh,
 
                 "等待首次刷新"
-            )
+            );
     }
 
     const signalEngineState =
         document.getElementById(
             "signalEngineState"
-        )
+        );
 
     if(
         signalEngineState
@@ -1302,13 +2108,8 @@ async function loadSignals(){
 
                 ? "运行中"
 
-                : "已暂停"
+                : "已暂停";
     }
-
-    const signalMessage =
-        document.getElementById(
-            "signalMessage"
-        )
 
     if(
         signalMessage
@@ -1328,13 +2129,13 @@ async function loadSignals(){
                             "--"
                         )
                 )
-            )
+            );
     }
 
     const signalError =
         document.getElementById(
             "signalError"
-        )
+        );
 
     if(
         signalError
@@ -1343,27 +2144,21 @@ async function loadSignals(){
             (
                 "最近错误："
                 +
-                (
-                    !status.last_error
-                    ||
-                    status.last_error === "--"
-
-                        ? "暂无异常"
-
-                        : status.last_error
+                friendlyError(
+                    status.last_error
                 )
-            )
+            );
     }
 
     const highlights =
         document.getElementById(
             "signalHighlights"
-        )
+        );
 
     if(
         highlights
     ){
-        highlights.innerHTML = ""
+        highlights.innerHTML = "";
 
         if(
             data.waiting_for_market_data
@@ -1372,7 +2167,7 @@ async function loadSignals(){
                 <div class="summary-item">
                     等待行情缓存初始化完成
                 </div>
-            `
+            `;
         }
 
         else{
@@ -1415,27 +2210,22 @@ async function loadSignals(){
                         "--"
                     )}
                 </div>
-            `
+            `;
         }
     }
-
-    const table =
-        document.getElementById(
-            "signalTable"
-        )
 
     if(
         !table
     ){
-        return
+        return;
     }
 
-    table.innerHTML = ""
+    table.innerHTML = "";
 
     const rows =
         data.rows
         ||
-        []
+        [];
 
     if(
         rows.length === 0
@@ -1446,9 +2236,9 @@ async function loadSignals(){
                     等待行情初始化或暂无有效市场信号
                 </td>
             </tr>
-        `
+        `;
 
-        return
+        return;
     }
 
     rows.forEach(
@@ -1460,7 +2250,7 @@ async function loadSignals(){
 
                     ? "green-text"
 
-                    : "red-text"
+                    : "red-text";
 
             table.innerHTML += `
                 <tr>
@@ -1526,9 +2316,9 @@ async function loadSignals(){
                     </td>
 
                 </tr>
-            `
+            `;
         }
-    )
+    );
 }
 
 
@@ -1538,129 +2328,138 @@ async function loadSignals(){
 
 async function loadHistoryBackfillStatus(){
     const data =
-        await fetchJson(
+        await fetchJsonSingleFlight(
             "/api/history-backfill/status"
-        )
+        );
 
     const status =
         data.status
         ||
-        {}
+        {};
 
-    /*
-    当前 main.py 已经确定采用以下配置：
-    - 启动后延迟 12 秒首次补漏
-    - 每隔 6 小时自动补漏一次
-
-    如果后端后续返回 automation 字段，
-    页面优先读取后端实时数据。
-    */
     const automation =
         data.automation
         ||
-        {}
+        {};
+
+    const automationKnown =
+        (
+            data.ok !== false
+
+            &&
+
+            typeof automation.enabled
+            ===
+            "boolean"
+        );
 
     const automationEnabled =
-        automation.enabled
-        ??
-        true
+        automationKnown
+
+            ? automation.enabled
+
+            : null;
 
     const initialDelaySeconds =
         automation.initial_delay_seconds
         ??
-        12
+        "--";
 
     const intervalSeconds =
         automation.interval_seconds
         ??
-        (
-            6
-            *
-            60
-            *
-            60
-        )
+        null;
 
     const intervalHours =
-        Number(
+        (
             automation.interval_hours
+
             ??
+
             (
                 intervalSeconds
-                /
-                3600
+
+                    ? (
+                        Number(
+                            intervalSeconds
+                        )
+                        /
+                        3600
+                    )
+
+                    : "--"
             )
-        )
+        );
 
     const historyBackfillRunning =
         document.getElementById(
             "historyBackfillRunning"
-        )
+        );
 
     const historyBackfillLastSuccess =
         document.getElementById(
             "historyBackfillLastSuccess"
-        )
+        );
 
     const historyBackfillFetchedRows =
         document.getElementById(
             "historyBackfillFetchedRows"
-        )
+        );
 
     const historyBackfillSavedRows =
         document.getElementById(
             "historyBackfillSavedRows"
-        )
+        );
 
     const historyBackfillMessage =
         document.getElementById(
             "historyBackfillMessage"
-        )
+        );
 
     const historyBackfillAttempt =
         document.getElementById(
             "historyBackfillAttempt"
-        )
+        );
 
     const historyBackfillWindow =
         document.getElementById(
             "historyBackfillWindow"
-        )
+        );
 
     const historyBackfillSymbols =
         document.getElementById(
             "historyBackfillSymbols"
-        )
+        );
 
     const historyBackfillFiles =
         document.getElementById(
             "historyBackfillFiles"
-        )
+        );
 
     const historyBackfillError =
         document.getElementById(
             "historyBackfillError"
-        )
+        );
 
     const historyBackfillAutomation =
         document.getElementById(
             "historyBackfillAutomation"
-        )
+        );
 
     const historyBackfillInitialDelay =
         document.getElementById(
             "historyBackfillInitialDelay"
-        )
+        );
 
     const historyBackfillFrequency =
         document.getElementById(
             "historyBackfillFrequency"
-        )
+        );
 
     const historyBackfillNextRun =
         document.getElementById(
             "historyBackfillNextRun"
-        )
+        );
 
     if(
         historyBackfillRunning
@@ -1670,7 +2469,7 @@ async function loadHistoryBackfillStatus(){
 
                 ? "执行中"
 
-                : "空闲"
+                : "空闲";
     }
 
     if(
@@ -1681,7 +2480,7 @@ async function loadHistoryBackfillStatus(){
                 status.last_success,
 
                 "尚未成功执行"
-            )
+            );
     }
 
     if(
@@ -1690,7 +2489,7 @@ async function loadHistoryBackfillStatus(){
         historyBackfillFetchedRows.innerText =
             status.last_fetched_rows
             ||
-            0
+            0;
     }
 
     if(
@@ -1699,7 +2498,7 @@ async function loadHistoryBackfillStatus(){
         historyBackfillSavedRows.innerText =
             status.last_saved_rows
             ||
-            0
+            0;
     }
 
     if(
@@ -1710,11 +2509,25 @@ async function loadHistoryBackfillStatus(){
                 "状态："
                 +
                 (
-                    status.last_message
-                    ||
-                    "--"
+                    data.ok === false
+
+                        ? (
+                            "读取失败："
+                            +
+                            (
+                                data.message
+                                ||
+                                "--"
+                            )
+                        )
+
+                        : (
+                            status.last_message
+                            ||
+                            "--"
+                        )
                 )
-            )
+            );
     }
 
     if(
@@ -1729,7 +2542,7 @@ async function loadHistoryBackfillStatus(){
 
                     "尚未执行"
                 )
-            )
+            );
     }
 
     if(
@@ -1752,7 +2565,7 @@ async function loadHistoryBackfillStatus(){
 
                     "--"
                 )
-            )
+            );
     }
 
     if(
@@ -1767,7 +2580,7 @@ async function loadHistoryBackfillStatus(){
                     ||
                     0
                 )
-            )
+            );
     }
 
     if(
@@ -1782,7 +2595,7 @@ async function loadHistoryBackfillStatus(){
                     ||
                     0
                 )
-            )
+            );
     }
 
     if(
@@ -1792,33 +2605,44 @@ async function loadHistoryBackfillStatus(){
             (
                 "最近错误："
                 +
-                (
-                    !status.last_error
-                    ||
-                    status.last_error === "--"
+                friendlyError(
+                    status.last_error,
 
-                        ? "暂无异常"
+                    data.ok === false
 
-                        : status.last_error
+                        ? data.detail
+
+                        : null
                 )
-            )
+            );
     }
 
     if(
         historyBackfillAutomation
     ){
+        let label =
+            "状态未知";
+
+        if(
+            automationEnabled === true
+        ){
+            label =
+                "已启用";
+        }
+
+        else if(
+            automationEnabled === false
+        ){
+            label =
+                "已暂停";
+        }
+
         historyBackfillAutomation.innerText =
             (
                 "自动补漏："
                 +
-                (
-                    automationEnabled
-
-                        ? "已启用"
-
-                        : "已暂停"
-                )
-            )
+                label
+            );
     }
 
     if(
@@ -1833,7 +2657,7 @@ async function loadHistoryBackfillStatus(){
                 )
                 +
                 " 秒"
-            )
+            );
     }
 
     if(
@@ -1848,7 +2672,7 @@ async function loadHistoryBackfillStatus(){
                 )
                 +
                 " 小时"
-            )
+            );
     }
 
     if(
@@ -1861,9 +2685,9 @@ async function loadHistoryBackfillStatus(){
                 friendlyTime(
                     automation.next_run_at,
 
-                    "等待后端返回下次运行时间"
+                    "状态未知"
                 )
-            )
+            );
     }
 }
 
@@ -1874,59 +2698,59 @@ async function loadHistoryBackfillStatus(){
 
 async function loadSignalStoreStatus(){
     const data =
-        await fetchJson(
+        await fetchJsonSingleFlight(
             "/api/signal-store/status"
-        )
+        );
 
     const status =
         data.status
         ||
-        {}
+        {};
 
     const signalStoreState =
         document.getElementById(
             "signalStoreState"
-        )
+        );
 
     const signalStoreLastSaved =
         document.getElementById(
             "signalStoreLastSaved"
-        )
+        );
 
     const signalStoreTotalSnapshots =
         document.getElementById(
             "signalStoreTotalSnapshots"
-        )
+        );
 
     const signalStoreTotalRows =
         document.getElementById(
             "signalStoreTotalRows"
-        )
+        );
 
     const signalStoreMessage =
         document.getElementById(
             "signalStoreMessage"
-        )
+        );
 
     const signalStoreInterval =
         document.getElementById(
             "signalStoreInterval"
-        )
+        );
 
     const signalStoreLatestRows =
         document.getElementById(
             "signalStoreLatestRows"
-        )
+        );
 
     const signalStoreLatestFile =
         document.getElementById(
             "signalStoreLatestFile"
-        )
+        );
 
     const signalStoreError =
         document.getElementById(
             "signalStoreError"
-        )
+        );
 
     if(
         signalStoreState
@@ -1936,7 +2760,7 @@ async function loadSignalStoreStatus(){
 
                 ? "运行中"
 
-                : "已暂停"
+                : "已暂停";
     }
 
     if(
@@ -1947,7 +2771,7 @@ async function loadSignalStoreStatus(){
                 status.last_saved_at,
 
                 "尚未保存"
-            )
+            );
     }
 
     if(
@@ -1956,7 +2780,7 @@ async function loadSignalStoreStatus(){
         signalStoreTotalSnapshots.innerText =
             status.total_snapshots
             ||
-            0
+            0;
     }
 
     if(
@@ -1965,7 +2789,7 @@ async function loadSignalStoreStatus(){
         signalStoreTotalRows.innerText =
             status.total_rows
             ||
-            0
+            0;
     }
 
     if(
@@ -1976,11 +2800,25 @@ async function loadSignalStoreStatus(){
                 "状态："
                 +
                 (
-                    status.last_message
-                    ||
-                    "--"
+                    data.ok === false
+
+                        ? (
+                            "读取失败："
+                            +
+                            (
+                                data.message
+                                ||
+                                "--"
+                            )
+                        )
+
+                        : (
+                            status.last_message
+                            ||
+                            "--"
+                        )
                 )
-            )
+            );
     }
 
     if(
@@ -1997,7 +2835,7 @@ async function loadSignalStoreStatus(){
                 )
                 +
                 " 秒"
-            )
+            );
     }
 
     if(
@@ -2012,7 +2850,7 @@ async function loadSignalStoreStatus(){
                     ||
                     0
                 )
-            )
+            );
     }
 
     if(
@@ -2027,7 +2865,7 @@ async function loadSignalStoreStatus(){
                     ||
                     "--"
                 )
-            )
+            );
     }
 
     if(
@@ -2037,16 +2875,16 @@ async function loadSignalStoreStatus(){
             (
                 "最近错误："
                 +
-                (
-                    !status.last_error
-                    ||
-                    status.last_error === "--"
+                friendlyError(
+                    status.last_error,
 
-                        ? "暂无异常"
+                    data.ok === false
 
-                        : status.last_error
+                        ? data.detail
+
+                        : null
                 )
-            )
+            );
     }
 }
 
@@ -2057,27 +2895,44 @@ async function loadSignalStoreStatus(){
 
 async function loadRecentSignalHistory(){
     const data =
-        await fetchJson(
+        await fetchJsonSingleFlight(
             "/api/signal-store/recent?limit=30"
-        )
+        );
 
     const rows =
         normalizeRows(
             data
-        )
+        );
 
     const table =
         document.getElementById(
             "recentHistoryTable"
-        )
+        );
 
     if(
         !table
     ){
-        return
+        return;
     }
 
-    table.innerHTML = ""
+    table.innerHTML = "";
+
+    if(
+        data
+        &&
+        data.ok === false
+    ){
+        table.innerHTML = `
+            <tr>
+                <td colspan="7">
+                    读取历史快照失败：
+                    ${esc(data.message || "--")}
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
 
     if(
         rows.length === 0
@@ -2088,9 +2943,9 @@ async function loadRecentSignalHistory(){
                     暂无历史快照
                 </td>
             </tr>
-        `
+        `;
 
-        return
+        return;
     }
 
     rows
@@ -2101,7 +2956,7 @@ async function loadRecentSignalHistory(){
                 const summary =
                     item.summary
                     ||
-                    {}
+                    {};
 
                 table.innerHTML += `
                     <tr>
@@ -2140,9 +2995,9 @@ async function loadRecentSignalHistory(){
                         </td>
 
                     </tr>
-                `
+                `;
             }
-        )
+        );
 }
 
 
@@ -2154,24 +3009,24 @@ async function loadSymbolSignalHistory(){
     const input =
         document.getElementById(
             "historySymbolInput"
-        )
+        );
 
     const summary =
         document.getElementById(
             "symbolHistorySummary"
-        )
+        );
 
     const table =
         document.getElementById(
             "symbolHistoryTable"
-        )
+        );
 
     if(
         !input
         ||
         !table
     ){
-        return
+        return;
     }
 
     const symbol =
@@ -2181,35 +3036,68 @@ async function loadSymbolSignalHistory(){
             ""
         )
             .trim()
-            .toUpperCase()
+            .toUpperCase();
 
     if(
         !symbol
     ){
         alert(
             "请输入股票代码"
-        )
+        );
 
-        return
+        return;
     }
 
     const data =
-        await fetchJson(
-            "/api/signal-store/symbol/"
-            +
-            encodeURIComponent(
-                symbol
+        await fetchJsonSingleFlight(
+            (
+                "/api/signal-store/symbol/"
+                +
+                encodeURIComponent(
+                    symbol
+                )
+                +
+                "?limit=200"
             )
-            +
-            "?limit=200"
-        )
+        );
 
     const rows =
         normalizeRows(
             data
-        )
+        );
 
-    table.innerHTML = ""
+    table.innerHTML = "";
+
+    if(
+        data
+        &&
+        data.ok === false
+    ){
+        if(
+            summary
+        ){
+            summary.innerText =
+                (
+                    `${symbol}：读取失败：`
+                    +
+                    (
+                        data.message
+                        ||
+                        "--"
+                    )
+                );
+        }
+
+        table.innerHTML = `
+            <tr>
+                <td colspan="10">
+                    读取 ${esc(symbol)} 历史记录失败
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
 
     if(
         summary
@@ -2219,7 +3107,7 @@ async function loadSymbolSignalHistory(){
                 `${symbol}：`
                 +
                 `共读取 ${rows.length} 条历史记录`
-            )
+            );
     }
 
     if(
@@ -2231,9 +3119,9 @@ async function loadSymbolSignalHistory(){
                     暂无 ${esc(symbol)} 的历史信号记录
                 </td>
             </tr>
-        `
+        `;
 
-        return
+        return;
     }
 
     rows
@@ -2248,7 +3136,7 @@ async function loadSymbolSignalHistory(){
 
                         ? "green-text"
 
-                        : "red-text"
+                        : "red-text";
 
                 table.innerHTML += `
                     <tr>
@@ -2311,9 +3199,9 @@ async function loadSymbolSignalHistory(){
                         </td>
 
                     </tr>
-                `
+                `;
             }
-        )
+        );
 }
 
 
@@ -2322,11 +3210,11 @@ async function loadSymbolSignalHistory(){
    ========================================================== */
 
 async function loadHistoryDashboard(){
-    await loadHistoryBackfillStatus()
-
-    await loadSignalStoreStatus()
-
-    await loadRecentSignalHistory()
+    await Promise.all([
+        loadHistoryBackfillStatus(),
+        loadSignalStoreStatus(),
+        loadRecentSignalHistory()
+    ]);
 }
 
 
@@ -2335,35 +3223,83 @@ async function loadHistoryDashboard(){
    ========================================================== */
 
 async function loadSystemStatus(){
-    const data =
-        await fetchJson(
-            "/api/system/status"
-        )
+    const [
+        data,
+        market,
+        signal
+    ] =
+        await Promise.all([
+            fetchJsonSingleFlight(
+                "/api/system/status"
+            ),
+
+            fetchJsonSingleFlight(
+                "/api/market/status"
+            ),
+
+            fetchJsonSingleFlight(
+                "/api/signals/status"
+            )
+        ]);
 
     const stats =
         data.stats
         ||
-        {}
+        {};
 
     const dispatcher =
         data.dispatcher
         ||
-        {}
+        {};
+
+    const security =
+        data.security
+        ||
+        {};
 
     const pipelineStatus =
         document.getElementById(
             "pipelineStatus"
-        )
+        );
 
     if(
         pipelineStatus
     ){
-        pipelineStatus.innerText =
-            data.pipeline_enabled
+        if(
+            data.ok === false
+        ){
+            pipelineStatus.innerText =
+                (
+                    "流水线状态读取失败："
+                    +
+                    (
+                        data.message
+                        ||
+                        "--"
+                    )
+                );
+        }
 
-                ? "流水线：运行中"
+        else{
+            pipelineStatus.innerText =
+                (
+                    data.pipeline_enabled
 
-                : "流水线：已暂停"
+                        ? "流水线：运行中"
+
+                        : "流水线：已暂停"
+                )
+                +
+                " ｜ 写接口保护："
+                +
+                (
+                    security.admin_token_configured
+
+                        ? "已启用"
+
+                        : "尚未配置 ADMIN_TOKEN"
+                );
+        }
     }
 
     const valueMap = {
@@ -2434,7 +3370,7 @@ async function loadSystemStatus(){
             stats.dispatcher_permanent_failed
             ||
             0
-    }
+    };
 
     Object
         .entries(
@@ -2450,21 +3386,21 @@ async function loadSystemStatus(){
                 const element =
                     document.getElementById(
                         id
-                    )
+                    );
 
                 if(
                     element
                 ){
                     element.innerText =
-                        value
+                        value;
                 }
             }
-        )
+        );
 
     const factoryStatus =
         document.getElementById(
             "factoryStatus"
-        )
+        );
 
     if(
         factoryStatus
@@ -2473,16 +3409,18 @@ async function loadSystemStatus(){
             statusHtml(
                 "Alpha 工厂",
 
-                data.alpha_factory_enabled,
+                Boolean(
+                    data.alpha_factory_enabled
+                ),
 
                 "每 180 秒一轮"
-            )
+            );
     }
 
     const scannerStatus =
         document.getElementById(
             "scannerStatus"
-        )
+        );
 
     if(
         scannerStatus
@@ -2491,16 +3429,18 @@ async function loadSystemStatus(){
             statusHtml(
                 "候选扫描器",
 
-                data.candidate_scanner_enabled,
+                Boolean(
+                    data.candidate_scanner_enabled
+                ),
 
                 "每 300 秒一轮"
-            )
+            );
     }
 
     const mutatorStatus =
         document.getElementById(
             "mutatorStatus"
-        )
+        );
 
     if(
         mutatorStatus
@@ -2509,16 +3449,18 @@ async function loadSystemStatus(){
             statusHtml(
                 "自动变异器",
 
-                data.auto_mutator_enabled,
+                Boolean(
+                    data.auto_mutator_enabled
+                ),
 
                 "每 180 秒一轮"
-            )
+            );
     }
 
     const dispatcherStatus =
         document.getElementById(
             "dispatcherStatus"
-        )
+        );
 
     if(
         dispatcherStatus
@@ -2530,23 +3472,18 @@ async function loadSystemStatus(){
                 true,
 
                 "最多每 90 秒送入一个"
-            )
+            );
     }
-
-    const market =
-        await fetchJson(
-            "/api/market/status"
-        )
 
     const marketStatus =
         market.status
         ||
-        {}
+        {};
 
     const marketStatusTop =
         document.getElementById(
             "marketStatusTop"
-        )
+        );
 
     if(
         marketStatusTop
@@ -2559,24 +3496,21 @@ async function loadSystemStatus(){
                     marketStatus.authenticated
                 ),
 
-                "IEX 实时分钟线"
-            )
+                realtimeControlLabel(
+                    marketStatus.realtime_control
+                )
+            );
     }
-
-    const signal =
-        await fetchJson(
-            "/api/signals/status"
-        )
 
     const signalStatus =
         signal.status
         ||
-        {}
+        {};
 
     const signalStatusTop =
         document.getElementById(
             "signalStatusTop"
-        )
+        );
 
     if(
         signalStatusTop
@@ -2590,13 +3524,13 @@ async function loadSystemStatus(){
                 ),
 
                 "每 15 秒刷新"
-            )
+            );
     }
 
     const moduleStatsTable =
         document.getElementById(
             "moduleStatsTable"
-        )
+        );
 
     if(
         moduleStatsTable
@@ -2688,16 +3622,16 @@ async function loadSystemStatus(){
                 </td>
 
             </tr>
-        `
+        `;
     }
 
     loadDispatchTable(
         dispatcher.results
         ||
         []
-    )
+    );
 
-    await loadFactoryTable()
+    await loadFactoryTable();
 }
 
 
@@ -2711,15 +3645,15 @@ function loadDispatchTable(
     const table =
         document.getElementById(
             "dispatchTable"
-        )
+        );
 
     if(
         !table
     ){
-        return
+        return;
     }
 
-    table.innerHTML = ""
+    table.innerHTML = "";
 
     if(
         results.length === 0
@@ -2730,26 +3664,17 @@ function loadDispatchTable(
                     暂无记录
                 </td>
             </tr>
-        `
+        `;
 
-        return
+        return;
     }
 
     results.forEach(
         item => {
-            const badgeClass =
-                item.ok
-
-                    ? "green"
-
-                    : "amber"
-
-            const badgeText =
-                item.ok
-
-                    ? "成功"
-
-                    : "等待或失败"
+            const badge =
+                dispatcherBadge(
+                    item
+                );
 
             table.innerHTML += `
                 <tr>
@@ -2763,8 +3688,8 @@ function loadDispatchTable(
                     </td>
 
                     <td>
-                        <span class="badge ${badgeClass}">
-                            ${badgeText}
+                        <span class="badge ${badge.className}">
+                            ${esc(badge.text)}
                         </span>
                     </td>
 
@@ -2781,9 +3706,9 @@ function loadDispatchTable(
                     </td>
 
                 </tr>
-            `
+            `;
         }
-    )
+    );
 }
 
 
@@ -2793,27 +3718,42 @@ function loadDispatchTable(
 
 async function loadFactoryTable(){
     const data =
-        await fetchJson(
+        await fetchJsonSingleFlight(
             "/api/alpha-factory/status"
-        )
+        );
 
     const table =
         document.getElementById(
             "factoryTable"
-        )
+        );
 
     if(
         !table
     ){
-        return
+        return;
     }
 
-    table.innerHTML = ""
+    table.innerHTML = "";
+
+    if(
+        data.ok === false
+    ){
+        table.innerHTML = `
+            <tr>
+                <td colspan="3">
+                    读取 Alpha 工厂状态失败：
+                    ${esc(data.message || "--")}
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
 
     const results =
         data.results
         ||
-        []
+        [];
 
     if(
         results.length === 0
@@ -2824,9 +3764,9 @@ async function loadFactoryTable(){
                     暂无记录
                 </td>
             </tr>
-        `
+        `;
 
-        return
+        return;
     }
 
     results.forEach(
@@ -2849,9 +3789,9 @@ async function loadFactoryTable(){
                     </td>
 
                 </tr>
-            `
+            `;
         }
-    )
+    );
 }
 
 
@@ -2861,43 +3801,58 @@ async function loadFactoryTable(){
 
 async function loadCandidates(){
     const data =
-        await fetchJson(
+        await fetchJsonSingleFlight(
             "/api/candidate-scanner/status"
-        )
+        );
 
     cachedCandidates =
         data.candidates
         ||
-        []
+        [];
 
     const candidateCount =
         document.getElementById(
             "candidateCount"
-        )
+        );
 
     if(
         candidateCount
     ){
         candidateCount.innerText =
             (
-                `当前候选：`
+                "当前候选："
                 +
                 `${cachedCandidates.length}`
-            )
+            );
     }
 
     const table =
         document.getElementById(
             "candidateTable"
-        )
+        );
 
     if(
         !table
     ){
-        return
+        return;
     }
 
-    table.innerHTML = ""
+    table.innerHTML = "";
+
+    if(
+        data.ok === false
+    ){
+        table.innerHTML = `
+            <tr>
+                <td colspan="7">
+                    读取候选 Alpha 失败：
+                    ${esc(data.message || "--")}
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
 
     if(
         cachedCandidates.length === 0
@@ -2908,9 +3863,9 @@ async function loadCandidates(){
                     暂无候选 Alpha
                 </td>
             </tr>
-        `
+        `;
 
-        return
+        return;
     }
 
     cachedCandidates.forEach(
@@ -2918,7 +3873,7 @@ async function loadCandidates(){
             const id =
                 alpha.id
                 ||
-                "--"
+                "--";
 
             table.innerHTML += `
                 <tr>
@@ -2931,8 +3886,8 @@ async function loadCandidates(){
 
                     <td>
                         <button
-                            class="gray"
-                            onclick="copyCandidateId('${esc(id)}')"
+                            class="gray copy-candidate-button"
+                            data-candidate-id="${esc(id)}"
                         >
                             复制 ID
                         </button>
@@ -2959,9 +3914,29 @@ async function loadCandidates(){
                     </td>
 
                 </tr>
-            `
+            `;
         }
-    )
+    );
+
+    table
+        .querySelectorAll(
+            ".copy-candidate-button"
+        )
+        .forEach(
+            button => {
+                button.addEventListener(
+                    "click",
+
+                    () => {
+                        copyCandidateId(
+                            button.dataset.candidateId
+                            ||
+                            ""
+                        );
+                    }
+                );
+            }
+        );
 }
 
 
@@ -2971,27 +3946,42 @@ async function loadCandidates(){
 
 async function loadMutations(){
     const data =
-        await fetchJson(
+        await fetchJsonSingleFlight(
             "/api/alpha/mutation-status"
-        )
+        );
 
     const table =
         document.getElementById(
             "mutationTable"
-        )
+        );
 
     if(
         !table
     ){
-        return
+        return;
     }
 
-    table.innerHTML = ""
+    table.innerHTML = "";
+
+    if(
+        data.ok === false
+    ){
+        table.innerHTML = `
+            <tr>
+                <td colspan="6">
+                    读取变异结果失败：
+                    ${esc(data.message || "--")}
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
 
     const mutations =
         data.latest_mutations
         ||
-        []
+        [];
 
     if(
         mutations.length === 0
@@ -3002,9 +3992,9 @@ async function loadMutations(){
                     暂无变异结果
                 </td>
             </tr>
-        `
+        `;
 
-        return
+        return;
     }
 
     mutations.forEach(
@@ -3015,10 +4005,10 @@ async function loadMutations(){
             const recommendation =
                 item.recommendation
                 ||
-                "--"
+                "--";
 
             let badgeClass =
-                "red"
+                "red";
 
             if(
                 recommendation === "建议模拟"
@@ -3026,14 +4016,14 @@ async function loadMutations(){
                 recommendation === "可提交"
             ){
                 badgeClass =
-                    "purple"
+                    "purple";
             }
 
             else if(
                 recommendation === "观察"
             ){
                 badgeClass =
-                    "amber"
+                    "amber";
             }
 
             table.innerHTML += `
@@ -3066,9 +4056,9 @@ async function loadMutations(){
                     </td>
 
                 </tr>
-            `
+            `;
         }
-    )
+    );
 }
 
 
@@ -3078,31 +4068,36 @@ async function loadMutations(){
 
 async function loadAlphas(){
     const data =
-        await fetchJson(
-            "/api/brain/alphas"
-        )
+        await fetchJsonSingleFlight(
+            "/api/brain/alphas",
+
+            {
+                timeoutMs:
+                    30000
+            }
+        );
 
     const summary =
         document.getElementById(
             "alphaSummary"
-        )
+        );
 
     const table =
         document.getElementById(
             "alphaTable"
-        )
+        );
 
     if(
         !summary
         ||
         !table
     ){
-        return
+        return;
     }
 
-    summary.innerHTML = ""
+    summary.innerHTML = "";
 
-    table.innerHTML = ""
+    table.innerHTML = "";
 
     if(
         !data.ok
@@ -3112,9 +4107,17 @@ async function loadAlphas(){
                 读取失败：
                 ${esc(data.message || "--")}
             </div>
-        `
+        `;
 
-        return
+        table.innerHTML = `
+            <tr>
+                <td colspan="7">
+                    暂无可展示 Alpha
+                </td>
+            </tr>
+        `;
+
+        return;
     }
 
     Object
@@ -3130,14 +4133,14 @@ async function loadAlphas(){
                         ${esc(key)}：
                         ${esc(data.summary[key])}
                     </div>
-                `
+                `;
             }
-        )
+        );
 
     const alphas =
         data.alphas
         ||
-        []
+        [];
 
     if(
         alphas.length === 0
@@ -3148,9 +4151,9 @@ async function loadAlphas(){
                     暂无 Alpha
                 </td>
             </tr>
-        `
+        `;
 
-        return
+        return;
     }
 
     alphas.forEach(
@@ -3191,9 +4194,9 @@ async function loadAlphas(){
                     </td>
 
                 </tr>
-            `
+            `;
         }
-    )
+    );
 }
 
 
@@ -3202,21 +4205,43 @@ async function loadAlphas(){
    ========================================================== */
 
 async function initializeDashboard(){
-    await loadBrainStatus()
+    await Promise.all([
+        loadBrainStatus(),
+        loadRuntime(),
+        loadSystemStatus(),
+        loadCandidates(),
+        loadMutations(),
+        loadMarketData(),
+        loadSignals(),
+        loadHistoryDashboard()
+    ]);
+}
 
-    await loadRuntime()
 
-    await loadSystemStatus()
+function scheduleSafeInterval(
+    task,
+    intervalMs
+){
+    setInterval(
+        () => {
+            Promise
+                .resolve()
+                .then(
+                    () =>
+                        task()
+                )
+                .catch(
+                    error => {
+                        console.error(
+                            "Dashboard 自动刷新异常：",
+                            error
+                        );
+                    }
+                );
+        },
 
-    await loadCandidates()
-
-    await loadMutations()
-
-    await loadMarketData()
-
-    await loadSignals()
-
-    await loadHistoryDashboard()
+        intervalMs
+    );
 }
 
 
@@ -3224,51 +4249,51 @@ window.addEventListener(
     "DOMContentLoaded",
 
     () => {
-        initializeDashboard()
+        initializeDashboard();
 
-        setInterval(
+        scheduleSafeInterval(
             loadRuntime,
             3000
-        )
+        );
 
-        setInterval(
+        scheduleSafeInterval(
             loadSystemStatus,
             5000
-        )
+        );
 
-        setInterval(
+        scheduleSafeInterval(
             loadMarketData,
             5000
-        )
+        );
 
-        setInterval(
+        scheduleSafeInterval(
             loadSignals,
             15000
-        )
+        );
 
-        setInterval(
+        scheduleSafeInterval(
             loadCandidates,
             15000
-        )
+        );
 
-        setInterval(
+        scheduleSafeInterval(
             loadMutations,
             15000
-        )
+        );
 
-        setInterval(
+        scheduleSafeInterval(
             loadHistoryBackfillStatus,
             15000
-        )
+        );
 
-        setInterval(
+        scheduleSafeInterval(
             loadSignalStoreStatus,
             15000
-        )
+        );
 
-        setInterval(
+        scheduleSafeInterval(
             loadRecentSignalHistory,
             60000
-        )
+        );
     }
-)
+);
