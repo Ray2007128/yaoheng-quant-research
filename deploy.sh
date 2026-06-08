@@ -7,15 +7,26 @@
 # 使用方式：
 # ./deploy.sh "本次修改说明"
 #
-# 示例：
-# ./deploy.sh "增加市场历史数据接口"
+# 功能：
+# 1. 检查当前目录是否为 Git 仓库
+# 2. 检查是否存在修改
+# 3. 检查是否错误追踪 .env
+# 4. 扫描源码中的疑似明文凭证
+# 5. 展示待提交文件
+# 6. 二次确认后 git add / commit / push
+#
+# 注意：
+# - 本脚本只负责上传 GitHub。
+# - Railway 是否自动部署取决于 Railway 项目设置。
 # ============================================================
 
-set -e
+set -euo pipefail
+
 
 echo "============================================================"
 echo "曜衡 AI 投研台：准备上传 GitHub"
 echo "============================================================"
+
 
 # ------------------------------------------------------------
 # 检查当前目录是否为 Git 仓库
@@ -27,6 +38,7 @@ if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     exit 1
 fi
 
+
 # ------------------------------------------------------------
 # 检查是否存在尚未提交的修改
 # ------------------------------------------------------------
@@ -35,6 +47,7 @@ if [ -z "$(git status --porcelain)" ]; then
     echo "当前没有需要上传的新修改。"
     exit 0
 fi
+
 
 echo
 echo "本次检测到以下修改："
@@ -45,47 +58,342 @@ git status --short
 echo "------------------------------------------------------------"
 echo
 
+
+# ------------------------------------------------------------
+# 检查是否错误追踪 .env
+#
+# .env.example 可以上传。
+# 其他 .env 文件严禁被 Git 跟踪。
+# ------------------------------------------------------------
+
+TRACKED_ENV_FILES="$(
+    git ls-files \
+    | grep -E '(^|/)\.env($|\.)' \
+    | grep -vE '(^|/)\.env\.example$' \
+    || true
+)"
+
+if [ -n "$TRACKED_ENV_FILES" ]; then
+    echo "错误：发现被 Git 跟踪的敏感环境变量文件："
+    echo
+    echo "$TRACKED_ENV_FILES"
+    echo
+    echo "请先将这些文件移出 Git 跟踪范围。"
+    echo "不要继续上传。"
+    exit 1
+fi
+
+
+# ------------------------------------------------------------
+# 扫描源码中的疑似明文凭证
+#
+# 只提示文件、行号和字段名称。
+# 不会在终端中回显疑似密码内容。
+# ------------------------------------------------------------
+
+echo "正在扫描源码中的疑似明文凭证……"
+
+python3 - <<'PY'
+import pathlib
+import re
+import sys
+
+
+ROOT = pathlib.Path(".")
+
+EXCLUDED_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "env",
+    "data",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache"
+}
+
+SCANNED_SUFFIXES = {
+    ".py",
+    ".js",
+    ".html",
+    ".sh",
+    ".json",
+    ".txt",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg"
+}
+
+SAFE_MARKERS = {
+    "",
+    "YOUR_USERNAME",
+    "YOUR_PASSWORD",
+    "YOUR_API_KEY",
+    "YOUR_SECRET_KEY",
+    "YOUR_TOKEN",
+    "CHANGE_ME",
+    "PLACEHOLDER",
+    "EXAMPLE",
+    "在这里填写你的 Brain 邮箱",
+    "在这里填写你的 Brain 密码",
+    "在这里填写你的 API Key ID",
+    "在这里填写你的 Secret Key"
+}
+
+PATTERN = re.compile(
+    r"""(?ix)
+    \b
+    (?P<key>
+        [A-Za-z0-9_]*
+        (?:
+            password
+            |
+            passwd
+            |
+            secret
+            |
+            token
+            |
+            api[_-]?key
+            |
+            username
+        )
+        [A-Za-z0-9_]*
+    )
+    \s*
+    [:=]
+    \s*
+    (?P<quote>["'])
+    (?P<value>[^"']{4,})
+    (?P=quote)
+    """
+)
+
+
+def should_skip(path: pathlib.Path) -> bool:
+    if any(
+        part in EXCLUDED_DIRS
+        for part in path.parts
+    ):
+        return True
+
+    if (
+        path.name.startswith(".env")
+        and
+        path.name != ".env.example"
+    ):
+        return True
+
+    return False
+
+
+findings = []
+
+for path in ROOT.rglob("*"):
+    if not path.is_file():
+        continue
+
+    if should_skip(path):
+        continue
+
+    if path.suffix.lower() not in SCANNED_SUFFIXES:
+        continue
+
+    try:
+        text = path.read_text(
+            encoding="utf-8"
+        )
+
+    except Exception:
+        continue
+
+    for line_number, line in enumerate(
+        text.splitlines(),
+        start=1
+    ):
+        for match in PATTERN.finditer(
+            line
+        ):
+            value = (
+                match
+                .group(
+                    "value"
+                )
+                .strip()
+            )
+
+            normalized = (
+                value
+                .strip()
+                .upper()
+            )
+
+            if normalized in SAFE_MARKERS:
+                continue
+
+            if (
+                normalized.startswith(
+                    "YOUR_"
+                )
+                or
+                "PLACEHOLDER" in normalized
+                or
+                "CHANGE_ME" in normalized
+                or
+                "EXAMPLE" in normalized
+                or
+                "在这里填写" in value
+            ):
+                continue
+
+            findings.append(
+                (
+                    str(
+                        path
+                    ),
+                    line_number,
+                    match.group(
+                        "key"
+                    )
+                )
+            )
+
+
+if findings:
+    print()
+    print(
+        "错误：发现疑似写入源码的明文凭证。"
+    )
+
+    print(
+        "请检查以下位置，不要继续上传："
+    )
+
+    print()
+
+    for path, line_number, key in findings:
+        print(
+            f"- {path}:{line_number} "
+            f"字段={key}"
+        )
+
+    print()
+
+    print(
+        "处理完成后重新运行 deploy.sh。"
+    )
+
+    sys.exit(
+        1
+    )
+
+
+print(
+    "源码敏感信息扫描通过。"
+)
+PY
+
+
 # ------------------------------------------------------------
 # 确定 commit message
 # ------------------------------------------------------------
 
-COMMIT_MESSAGE="$1"
+COMMIT_MESSAGE="${1:-}"
 
 if [ -z "$COMMIT_MESSAGE" ]; then
     COMMIT_MESSAGE="Update Yaoheng quant research platform"
 fi
 
-echo "提交说明："
-echo "$COMMIT_MESSAGE"
 
 echo
+echo "提交说明："
+echo "$COMMIT_MESSAGE"
+echo
+
 
 # ------------------------------------------------------------
-# 上传前二次确认
+# 第一次确认
 # ------------------------------------------------------------
 
-read -p "确认上传并触发 Railway 自动部署吗？输入 y 继续：" CONFIRM
+read -r -p "确认将当前修改加入暂存区吗？输入 y 继续：" CONFIRM_ADD
 
-if [ "$CONFIRM" != "y" ] && [ "$CONFIRM" != "Y" ]; then
+if [ "$CONFIRM_ADD" != "y" ] && [ "$CONFIRM_ADD" != "Y" ]; then
     echo "已取消上传。"
     exit 0
 fi
 
+
+# ------------------------------------------------------------
+# 加入暂存区
+# ------------------------------------------------------------
+
 echo
 echo "正在执行 git add ."
+
 git add .
+
+
+# ------------------------------------------------------------
+# 展示暂存区
+# ------------------------------------------------------------
+
+echo
+echo "即将提交以下文件："
+echo "------------------------------------------------------------"
+
+git diff --cached --name-status
+
+echo "------------------------------------------------------------"
+echo
+
+
+# ------------------------------------------------------------
+# 检查暂存区格式问题
+# ------------------------------------------------------------
+
+if ! git diff --cached --check; then
+    echo
+    echo "错误：暂存区存在格式问题。"
+    echo "请修复后重新执行 deploy.sh。"
+    exit 1
+fi
+
+
+# ------------------------------------------------------------
+# 第二次确认
+# ------------------------------------------------------------
+
+read -r -p "确认提交并推送到 GitHub，触发 Railway 自动部署吗？输入 y 继续：" CONFIRM_PUSH
+
+if [ "$CONFIRM_PUSH" != "y" ] && [ "$CONFIRM_PUSH" != "Y" ]; then
+    echo "已取消提交。"
+    echo "文件仍保留在暂存区。"
+    echo "如需撤销暂存，可运行：git reset"
+    exit 0
+fi
+
+
+# ------------------------------------------------------------
+# 提交并上传
+# ------------------------------------------------------------
 
 echo
 echo "正在创建 commit"
+
 git commit -m "$COMMIT_MESSAGE"
+
 
 echo
 echo "正在推送到 GitHub"
+
 git push
+
 
 echo
 echo "============================================================"
 echo "上传成功。"
 echo "Railway 将自动检测 GitHub 更新并重新部署。"
-echo "等待 Railway 显示 Online 后，刷新手机网页即可查看新版本。"
+echo "等待 Railway 显示 Online 后，刷新网页即可查看新版本。"
 echo "============================================================"

@@ -146,9 +146,25 @@ function formatUptime(
 }
 
 
-function friendlyTime(
+/*
+Railway 默认使用 UTC 时间。
+
+后端目前存在两种常见时间格式：
+
+1. 2026-06-06 10:51:44
+2. 2026-06-06T10:51:44.123456Z
+
+如果时间中没有明确时区，
+这里会按照 UTC 解析，
+再自动转换成当前浏览器所在设备的本地时间。
+
+因此：
+- 在中国打开网页：显示北京时间
+- 在英国打开网页：显示英国当地时间
+*/
+function formatLocalTime(
     value,
-    emptyText
+    emptyText="--"
 ){
     if(
         !value
@@ -158,7 +174,112 @@ function friendlyTime(
         return emptyText
     }
 
-    return value
+    const originalValue =
+        String(
+            value
+        ).trim()
+
+    /*
+    只有时分秒，没有日期。
+    无法可靠换算时区，原样返回。
+    */
+    if(
+        /^\d{2}:\d{2}:\d{2}$/.test(
+            originalValue
+        )
+    ){
+        return originalValue
+    }
+
+    let parseValue =
+        originalValue
+
+    /*
+    Railway 中常见的无时区格式：
+    2026-06-06 10:51:44
+    默认按 UTC 处理。
+    */
+    if(
+        /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(
+            parseValue
+        )
+    ){
+        parseValue =
+            parseValue
+                .replace(
+                    " ",
+                    "T"
+                )
+            +
+            "Z"
+    }
+
+    /*
+    ISO 格式但没有 Z 或 UTC 偏移量：
+    2026-06-06T10:51:44
+    同样默认按 UTC 处理。
+    */
+    else if(
+        /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(
+            parseValue
+        )
+    ){
+        parseValue =
+            parseValue
+            +
+            "Z"
+    }
+
+    const parsedDate =
+        new Date(
+            parseValue
+        )
+
+    if(
+        Number.isNaN(
+            parsedDate.getTime()
+        )
+    ){
+        return originalValue
+    }
+
+    return parsedDate.toLocaleString(
+        "zh-CN",
+
+        {
+            year:
+                "numeric",
+
+            month:
+                "2-digit",
+
+            day:
+                "2-digit",
+
+            hour:
+                "2-digit",
+
+            minute:
+                "2-digit",
+
+            second:
+                "2-digit",
+
+            hour12:
+                false
+        }
+    )
+}
+
+
+function friendlyTime(
+    value,
+    emptyText
+){
+    return formatLocalTime(
+        value,
+        emptyText
+    )
 }
 
 
@@ -1056,7 +1177,12 @@ async function loadMarketData(){
                     </td>
 
                     <td>
-                        ${esc(item.updated_at)}
+                        ${esc(
+                            friendlyTime(
+                                item.updated_at,
+                                "--"
+                            )
+                        )}
                     </td>
 
                     <td>
@@ -1421,6 +1547,51 @@ async function loadHistoryBackfillStatus(){
         ||
         {}
 
+    /*
+    当前 main.py 已经确定采用以下配置：
+    - 启动后延迟 12 秒首次补漏
+    - 每隔 6 小时自动补漏一次
+
+    如果后端后续返回 automation 字段，
+    页面优先读取后端实时数据。
+    */
+    const automation =
+        data.automation
+        ||
+        {}
+
+    const automationEnabled =
+        automation.enabled
+        ??
+        true
+
+    const initialDelaySeconds =
+        automation.initial_delay_seconds
+        ??
+        12
+
+    const intervalSeconds =
+        automation.interval_seconds
+        ??
+        (
+            6
+            *
+            60
+            *
+            60
+        )
+
+    const intervalHours =
+        Number(
+            automation.interval_hours
+            ??
+            (
+                intervalSeconds
+                /
+                3600
+            )
+        )
+
     const historyBackfillRunning =
         document.getElementById(
             "historyBackfillRunning"
@@ -1469,6 +1640,26 @@ async function loadHistoryBackfillStatus(){
     const historyBackfillError =
         document.getElementById(
             "historyBackfillError"
+        )
+
+    const historyBackfillAutomation =
+        document.getElementById(
+            "historyBackfillAutomation"
+        )
+
+    const historyBackfillInitialDelay =
+        document.getElementById(
+            "historyBackfillInitialDelay"
+        )
+
+    const historyBackfillFrequency =
+        document.getElementById(
+            "historyBackfillFrequency"
+        )
+
+    const historyBackfillNextRun =
+        document.getElementById(
+            "historyBackfillNextRun"
         )
 
     if(
@@ -1609,6 +1800,68 @@ async function loadHistoryBackfillStatus(){
                         ? "暂无异常"
 
                         : status.last_error
+                )
+            )
+    }
+
+    if(
+        historyBackfillAutomation
+    ){
+        historyBackfillAutomation.innerText =
+            (
+                "自动补漏："
+                +
+                (
+                    automationEnabled
+
+                        ? "已启用"
+
+                        : "已暂停"
+                )
+            )
+    }
+
+    if(
+        historyBackfillInitialDelay
+    ){
+        historyBackfillInitialDelay.innerText =
+            (
+                "启动后首次补漏：延迟 "
+                +
+                String(
+                    initialDelaySeconds
+                )
+                +
+                " 秒"
+            )
+    }
+
+    if(
+        historyBackfillFrequency
+    ){
+        historyBackfillFrequency.innerText =
+            (
+                "自动补漏频率：每 "
+                +
+                String(
+                    intervalHours
+                )
+                +
+                " 小时"
+            )
+    }
+
+    if(
+        historyBackfillNextRun
+    ){
+        historyBackfillNextRun.innerText =
+            (
+                "下次预计补漏："
+                +
+                friendlyTime(
+                    automation.next_run_at,
+
+                    "等待后端返回下次运行时间"
                 )
             )
     }
@@ -1854,7 +2107,12 @@ async function loadRecentSignalHistory(){
                     <tr>
 
                         <td>
-                            ${esc(item.saved_at || "--")}
+                            ${esc(
+                                friendlyTime(
+                                    item.saved_at,
+                                    "--"
+                                )
+                            )}
                         </td>
 
                         <td>
@@ -1996,7 +2254,12 @@ async function loadSymbolSignalHistory(){
                     <tr>
 
                         <td>
-                            ${esc(item.saved_at || "--")}
+                            ${esc(
+                                friendlyTime(
+                                    item.saved_at,
+                                    "--"
+                                )
+                            )}
                         </td>
 
                         <td>
@@ -2358,7 +2621,12 @@ async function loadSystemStatus(){
                 </td>
 
                 <td>
-                    ${esc(stats.last_factory_run || "--")}
+                    ${esc(
+                        friendlyTime(
+                            stats.last_factory_run,
+                            "--"
+                        )
+                    )}
                 </td>
 
             </tr>
@@ -2382,7 +2650,12 @@ async function loadSystemStatus(){
                 </td>
 
                 <td>
-                    ${esc(stats.last_mutator_run || "--")}
+                    ${esc(
+                        friendlyTime(
+                            stats.last_mutator_run,
+                            "--"
+                        )
+                    )}
                 </td>
 
             </tr>
@@ -2406,7 +2679,12 @@ async function loadSystemStatus(){
                 </td>
 
                 <td>
-                    ${esc(stats.last_scanner_run || "--")}
+                    ${esc(
+                        friendlyTime(
+                            stats.last_scanner_run,
+                            "--"
+                        )
+                    )}
                 </td>
 
             </tr>

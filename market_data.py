@@ -1,9 +1,11 @@
 import argparse
+import atexit
 import datetime
 import json
 import os
 import threading
 import time
+import uuid
 
 from pathlib import Path
 
@@ -24,8 +26,31 @@ from dotenv import load_dotenv
 # 4. 批量读取动态股票池 Snapshot
 # 5. 将核心实时行情与动态 Snapshot 合并到统一缓存
 # 6. 支持网页端主动刷新
+# 7. 支持 Railway 与本地开发环境之间自动交接实时连接
 #
 # 当前仅用于行情研究，不涉及真实交易。
+#
+# ------------------------------------------------------------
+# 本轮新增：实时行情连接主备切换
+# ------------------------------------------------------------
+#
+# 默认状态：
+# - Railway 云端持有 Alpaca WebSocket 实时连接。
+#
+# 本地开始测试时：
+# - 本地向 Railway 申请临时租约。
+# - Railway 暂停自己的 Alpaca WebSocket。
+# - 本地接管 Alpaca WebSocket。
+#
+# 本地退出时：
+# - 本地主动归还租约。
+# - Railway 自动恢复 Alpaca WebSocket。
+#
+# 本地异常退出或断网时：
+# - Railway 在若干秒未收到心跳后自动回收租约。
+# - Railway 自动恢复 Alpaca WebSocket。
+#
+# 原有的历史日线、动态 Snapshot 和网页主动刷新逻辑均保留。
 # ============================================================
 
 
@@ -51,6 +76,46 @@ load_dotenv(
 
 
 # ============================================================
+# 通用环境变量工具
+# ============================================================
+
+def env_int(
+    name,
+    default
+):
+    try:
+        return int(
+            os.getenv(
+                name,
+                str(
+                    default
+                )
+            )
+        )
+
+    except Exception:
+        return default
+
+
+def env_float(
+    name,
+    default
+):
+    try:
+        return float(
+            os.getenv(
+                name,
+                str(
+                    default
+                )
+            )
+        )
+
+    except Exception:
+        return default
+
+
+# ============================================================
 # Alpaca 凭证
 #
 # 请在本地 .env 文件中填写：
@@ -71,6 +136,92 @@ ALPACA_SECRET_KEY = os.getenv(
     "ALPACA_SECRET_KEY",
     "在这里填写你的 Secret Key"
 ).strip()
+
+
+# ============================================================
+# 实时连接控制参数
+#
+# REALTIME_RUNTIME_MODE：
+# - cloud：Railway 云端模式
+# - local：Mac 本地开发模式
+#
+# Railway 环境中会自动判断为 cloud。
+# Mac 本地默认判断为 local。
+#
+# REALTIME_CONTROL_BASE_URL：
+# - Railway 对外域名
+# - 例如：
+#   https://你的域名.up.railway.app
+#
+# REALTIME_CONTROL_TOKEN：
+# - 本地与 Railway 之间的控制密钥
+# - 不要上传 GitHub
+#
+# REALTIME_LEASE_TIMEOUT_SECONDS：
+# - Railway 多久未收到本地心跳后回收租约
+#
+# REALTIME_HEARTBEAT_INTERVAL_SECONDS：
+# - 本地多久向 Railway 发送一次心跳
+# ============================================================
+
+DEFAULT_RUNTIME_MODE = (
+    "cloud"
+
+    if os.getenv(
+        "RAILWAY_ENVIRONMENT"
+    )
+
+    else "local"
+)
+
+REALTIME_RUNTIME_MODE = os.getenv(
+    "REALTIME_RUNTIME_MODE",
+    DEFAULT_RUNTIME_MODE
+).strip().lower()
+
+REALTIME_CONTROL_BASE_URL = os.getenv(
+    "REALTIME_CONTROL_BASE_URL",
+    ""
+).strip().rstrip(
+    "/"
+)
+
+REALTIME_CONTROL_TOKEN = os.getenv(
+    "REALTIME_CONTROL_TOKEN",
+    ""
+).strip()
+
+REALTIME_LEASE_TIMEOUT_SECONDS = env_float(
+    "REALTIME_LEASE_TIMEOUT_SECONDS",
+    5.0
+)
+
+REALTIME_HEARTBEAT_INTERVAL_SECONDS = env_float(
+    "REALTIME_HEARTBEAT_INTERVAL_SECONDS",
+    1.0
+)
+
+REALTIME_CONTROL_HTTP_TIMEOUT_SECONDS = env_float(
+    "REALTIME_CONTROL_HTTP_TIMEOUT_SECONDS",
+    5.0
+)
+
+REALTIME_CONTROL_MONITOR_INTERVAL_SECONDS = env_float(
+    "REALTIME_CONTROL_MONITOR_INTERVAL_SECONDS",
+    1.0
+)
+
+LOCAL_REALTIME_CLIENT_ID = os.getenv(
+    "LOCAL_REALTIME_CLIENT_ID",
+    ""
+).strip()
+
+if not LOCAL_REALTIME_CLIENT_ID:
+    LOCAL_REALTIME_CLIENT_ID = (
+        "local-"
+        +
+        uuid.uuid4().hex[:12]
+    )
 
 
 # ============================================================
@@ -184,6 +335,51 @@ stream_last_update = "--"
 
 
 # ============================================================
+# 实时连接控制状态
+# ============================================================
+
+realtime_control_lock = threading.Lock()
+
+active_websocket_lock = threading.Lock()
+
+active_websocket = None
+
+realtime_control_monitor_started = False
+
+realtime_control_monitor_lock = threading.Lock()
+
+cloud_lease_holder = ""
+
+cloud_lease_last_heartbeat_monotonic = 0.0
+
+cloud_lease_last_heartbeat_text = "--"
+
+cloud_lease_expires_at_text = "--"
+
+cloud_lease_last_message = (
+    "尚未发生本地实时连接接管"
+)
+
+cloud_lease_last_error = "--"
+
+local_lease_active = False
+
+local_lease_last_message = (
+    "本地尚未申请 Railway 实时连接租约"
+)
+
+local_lease_last_error = "--"
+
+local_lease_last_heartbeat = "--"
+
+local_lease_heartbeat_thread_started = False
+
+local_lease_heartbeat_lock = threading.Lock()
+
+local_lease_stop_event = threading.Event()
+
+
+# ============================================================
 # 历史行情状态
 # ============================================================
 
@@ -251,6 +447,30 @@ def short_time():
     )
 
 
+def monotonic_now():
+    return time.monotonic()
+
+
+def future_text(
+    seconds
+):
+    return (
+        datetime.datetime.now()
+        +
+        datetime.timedelta(
+            seconds=
+                max(
+                    0,
+                    float(
+                        seconds
+                    )
+                )
+        )
+    ).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+
 def latest_market_update():
     candidates = [
         stream_last_update,
@@ -267,6 +487,40 @@ def latest_market_update():
             return value
 
     return "--"
+
+
+# ============================================================
+# 运行环境判断
+# ============================================================
+
+def is_cloud_runtime():
+    return (
+        REALTIME_RUNTIME_MODE
+        ==
+        "cloud"
+    )
+
+
+def is_local_runtime():
+    return (
+        REALTIME_RUNTIME_MODE
+        ==
+        "local"
+    )
+
+
+def realtime_control_configured():
+    return (
+        bool(
+            REALTIME_CONTROL_BASE_URL
+        )
+
+        and
+
+        bool(
+            REALTIME_CONTROL_TOKEN
+        )
+    )
 
 
 # ============================================================
@@ -410,6 +664,1089 @@ def chunk_symbols(
             index:
             index + chunk_size
         ]
+
+
+# ============================================================
+# 当前 WebSocket 引用管理
+#
+# Railway 收到本地接管请求后，需要主动关闭当前连接。
+# ============================================================
+
+def set_active_websocket(
+    ws
+):
+    global active_websocket
+
+    with active_websocket_lock:
+        active_websocket = ws
+
+
+def clear_active_websocket(
+    ws=None
+):
+    global active_websocket
+
+    with active_websocket_lock:
+        if (
+            ws is None
+
+            or
+
+            active_websocket
+            is
+            ws
+        ):
+            active_websocket = None
+
+
+def close_active_websocket(
+    reason="主动关闭实时 WebSocket"
+):
+    global stream_last_message
+
+    with active_websocket_lock:
+        ws = active_websocket
+
+    if ws is None:
+        return {
+            "ok":
+                True,
+
+            "message":
+                "当前没有需要关闭的实时 WebSocket"
+        }
+
+    try:
+        stream_last_message = (
+            reason
+        )
+
+        ws.close()
+
+        return {
+            "ok":
+                True,
+
+            "message":
+                reason
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "关闭实时 WebSocket 时发生异常",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+# ============================================================
+# Railway 云端租约状态
+# ============================================================
+
+def cloud_lease_active_locked():
+    global cloud_lease_holder
+    global cloud_lease_last_heartbeat_monotonic
+    global cloud_lease_expires_at_text
+    global cloud_lease_last_message
+
+    if not cloud_lease_holder:
+        return False
+
+    elapsed = (
+        monotonic_now()
+        -
+        cloud_lease_last_heartbeat_monotonic
+    )
+
+    if (
+        elapsed
+        <=
+        REALTIME_LEASE_TIMEOUT_SECONDS
+    ):
+        return True
+
+    previous_holder = (
+        cloud_lease_holder
+    )
+
+    cloud_lease_holder = ""
+
+    cloud_lease_last_heartbeat_monotonic = (
+        0.0
+    )
+
+    cloud_lease_expires_at_text = "--"
+
+    cloud_lease_last_message = (
+        f"本地租约已超时，"
+        f"Railway 将恢复实时连接："
+        f"{previous_holder}"
+    )
+
+    print(
+        ">>> ",
+        cloud_lease_last_message
+    )
+
+    return False
+
+
+def cloud_lease_active():
+    with realtime_control_lock:
+        return cloud_lease_active_locked()
+
+
+def acquire_cloud_realtime_lease(
+    client_id
+):
+    global cloud_lease_holder
+    global cloud_lease_last_heartbeat_monotonic
+    global cloud_lease_last_heartbeat_text
+    global cloud_lease_expires_at_text
+    global cloud_lease_last_message
+    global cloud_lease_last_error
+
+    clean_client_id = str(
+        client_id
+        or
+        ""
+    ).strip()
+
+    if not clean_client_id:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "缺少本地客户端标识"
+        }
+
+    if not is_cloud_runtime():
+        return {
+            "ok":
+                False,
+
+            "message":
+                "当前实例不是 Railway cloud 模式"
+        }
+
+    with realtime_control_lock:
+        existing_active = (
+            cloud_lease_active_locked()
+        )
+
+        if (
+            existing_active
+
+            and
+
+            cloud_lease_holder
+            !=
+            clean_client_id
+        ):
+            return {
+                "ok":
+                    False,
+
+                "message":
+                    "实时连接目前已被其他本地客户端接管",
+
+                "holder":
+                    cloud_lease_holder,
+
+                "expires_at":
+                    cloud_lease_expires_at_text
+            }
+
+        cloud_lease_holder = (
+            clean_client_id
+        )
+
+        cloud_lease_last_heartbeat_monotonic = (
+            monotonic_now()
+        )
+
+        cloud_lease_last_heartbeat_text = (
+            now_text()
+        )
+
+        cloud_lease_expires_at_text = (
+            future_text(
+                REALTIME_LEASE_TIMEOUT_SECONDS
+            )
+        )
+
+        cloud_lease_last_message = (
+            f"Railway 已将实时连接租约交给本地客户端："
+            f"{clean_client_id}"
+        )
+
+        cloud_lease_last_error = "--"
+
+    close_active_websocket(
+        reason=(
+            "Railway 已收到本地接管请求，"
+            "正在释放 Alpaca WebSocket"
+        )
+    )
+
+    print(
+        ">>> ",
+        cloud_lease_last_message
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            cloud_lease_last_message,
+
+        "holder":
+            clean_client_id,
+
+        "expires_at":
+            cloud_lease_expires_at_text,
+
+        "timeout_seconds":
+            REALTIME_LEASE_TIMEOUT_SECONDS
+    }
+
+
+def heartbeat_cloud_realtime_lease(
+    client_id
+):
+    global cloud_lease_last_heartbeat_monotonic
+    global cloud_lease_last_heartbeat_text
+    global cloud_lease_expires_at_text
+    global cloud_lease_last_message
+    global cloud_lease_last_error
+
+    clean_client_id = str(
+        client_id
+        or
+        ""
+    ).strip()
+
+    if not clean_client_id:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "缺少本地客户端标识"
+        }
+
+    if not is_cloud_runtime():
+        return {
+            "ok":
+                False,
+
+            "message":
+                "当前实例不是 Railway cloud 模式"
+        }
+
+    with realtime_control_lock:
+        active = (
+            cloud_lease_active_locked()
+        )
+
+        if not active:
+            return {
+                "ok":
+                    False,
+
+                "message":
+                    "本地实时连接租约不存在或已过期"
+            }
+
+        if (
+            cloud_lease_holder
+            !=
+            clean_client_id
+        ):
+            return {
+                "ok":
+                    False,
+
+                "message":
+                    "本地客户端标识与当前租约不一致",
+
+                "holder":
+                    cloud_lease_holder
+            }
+
+        cloud_lease_last_heartbeat_monotonic = (
+            monotonic_now()
+        )
+
+        cloud_lease_last_heartbeat_text = (
+            now_text()
+        )
+
+        cloud_lease_expires_at_text = (
+            future_text(
+                REALTIME_LEASE_TIMEOUT_SECONDS
+            )
+        )
+
+        cloud_lease_last_message = (
+            f"已收到本地实时连接心跳："
+            f"{clean_client_id}"
+        )
+
+        cloud_lease_last_error = "--"
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "本地实时连接租约心跳已更新",
+
+        "holder":
+            clean_client_id,
+
+        "expires_at":
+            cloud_lease_expires_at_text
+    }
+
+
+def release_cloud_realtime_lease(
+    client_id
+):
+    global cloud_lease_holder
+    global cloud_lease_last_heartbeat_monotonic
+    global cloud_lease_last_heartbeat_text
+    global cloud_lease_expires_at_text
+    global cloud_lease_last_message
+    global cloud_lease_last_error
+
+    clean_client_id = str(
+        client_id
+        or
+        ""
+    ).strip()
+
+    if not clean_client_id:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "缺少本地客户端标识"
+        }
+
+    if not is_cloud_runtime():
+        return {
+            "ok":
+                False,
+
+            "message":
+                "当前实例不是 Railway cloud 模式"
+        }
+
+    with realtime_control_lock:
+        active = (
+            cloud_lease_active_locked()
+        )
+
+        if not active:
+            cloud_lease_last_message = (
+                "当前没有本地实时连接租约，"
+                "Railway 保持正常运行"
+            )
+
+            return {
+                "ok":
+                    True,
+
+                "message":
+                    cloud_lease_last_message
+            }
+
+        if (
+            cloud_lease_holder
+            !=
+            clean_client_id
+        ):
+            return {
+                "ok":
+                    False,
+
+                "message":
+                    "无法归还其他本地客户端持有的租约",
+
+                "holder":
+                    cloud_lease_holder
+            }
+
+        previous_holder = (
+            cloud_lease_holder
+        )
+
+        cloud_lease_holder = ""
+
+        cloud_lease_last_heartbeat_monotonic = (
+            0.0
+        )
+
+        cloud_lease_last_heartbeat_text = "--"
+
+        cloud_lease_expires_at_text = "--"
+
+        cloud_lease_last_message = (
+            f"本地客户端已归还实时连接租约，"
+            f"Railway 将恢复 Alpaca WebSocket："
+            f"{previous_holder}"
+        )
+
+        cloud_lease_last_error = "--"
+
+    print(
+        ">>> ",
+        cloud_lease_last_message
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            cloud_lease_last_message
+    }
+
+
+def realtime_control_monitor_worker():
+    global cloud_lease_last_message
+
+    while True:
+        if is_cloud_runtime():
+            with realtime_control_lock:
+                cloud_lease_active_locked()
+
+        time.sleep(
+            REALTIME_CONTROL_MONITOR_INTERVAL_SECONDS
+        )
+
+
+def start_realtime_control_monitor():
+    global realtime_control_monitor_started
+
+    if not is_cloud_runtime():
+        return {
+            "ok":
+                True,
+
+            "message":
+                "当前不是 cloud 模式，无需启动 Railway 租约监控"
+        }
+
+    with realtime_control_monitor_lock:
+        if realtime_control_monitor_started:
+            return {
+                "ok":
+                    True,
+
+                "message":
+                    "Railway 实时连接租约监控已经在运行"
+            }
+
+        realtime_control_monitor_started = (
+            True
+        )
+
+        thread = threading.Thread(
+            target=
+                realtime_control_monitor_worker,
+
+            daemon=
+                True
+        )
+
+        thread.start()
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "Railway 实时连接租约监控已启动"
+    }
+
+
+# ============================================================
+# 本地租约客户端
+#
+# 由本地 Mac 主动调用 Railway 内部 API。
+# 对应 API 会在 main.py 中加入。
+# ============================================================
+
+def build_realtime_control_url(
+    action
+):
+    return (
+        f"{REALTIME_CONTROL_BASE_URL}"
+        f"/api/realtime-control/"
+        f"{action}"
+    )
+
+
+def post_realtime_control_action(
+    action
+):
+    if not realtime_control_configured():
+        return {
+            "ok":
+                False,
+
+            "message": (
+                "本地实时连接接管尚未配置，"
+                "缺少 REALTIME_CONTROL_BASE_URL "
+                "或 REALTIME_CONTROL_TOKEN"
+            )
+        }
+
+    payload = {
+        "client_id":
+            LOCAL_REALTIME_CLIENT_ID,
+
+        "token":
+            REALTIME_CONTROL_TOKEN
+    }
+
+    try:
+        response = requests.post(
+            build_realtime_control_url(
+                action
+            ),
+
+            json=
+                payload,
+
+            timeout=
+                REALTIME_CONTROL_HTTP_TIMEOUT_SECONDS
+        )
+
+        try:
+            data = (
+                response.json()
+            )
+
+        except Exception:
+            data = {
+                "ok":
+                    False,
+
+                "message": (
+                    f"Railway 控制接口返回非 JSON 数据，"
+                    f"状态码 {response.status_code}"
+                ),
+
+                "detail":
+                    response.text[:1000]
+            }
+
+        if (
+            response.status_code
+            >=
+            400
+        ):
+            data[
+                "ok"
+            ] = False
+
+        return data
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "连接 Railway 实时控制接口异常",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+def acquire_local_realtime_lease():
+    global local_lease_active
+    global local_lease_last_message
+    global local_lease_last_error
+
+    if not is_local_runtime():
+        return {
+            "ok":
+                True,
+
+            "message":
+                "当前不是本地模式，无需申请本地租约"
+        }
+
+    if not realtime_control_configured():
+        local_lease_active = (
+            False
+        )
+
+        local_lease_last_message = (
+            "未配置 Railway 接管接口，"
+            "将使用旧版直连模式"
+        )
+
+        local_lease_last_error = (
+            "REALTIME_CONTROL_BASE_URL "
+            "或 REALTIME_CONTROL_TOKEN 未配置"
+        )
+
+        print(
+            ">>> ",
+            local_lease_last_message
+        )
+
+        return {
+            "ok":
+                True,
+
+            "fallback_direct_mode":
+                True,
+
+            "message":
+                local_lease_last_message
+        }
+
+    result = post_realtime_control_action(
+        "acquire"
+    )
+
+    if result.get(
+        "ok"
+    ):
+        local_lease_active = (
+            True
+        )
+
+        local_lease_last_message = (
+            "本地已成功接管 Railway 实时连接租约"
+        )
+
+        local_lease_last_error = "--"
+
+        print(
+            ">>> ",
+            local_lease_last_message
+        )
+
+        return result
+
+    local_lease_active = (
+        False
+    )
+
+    local_lease_last_message = (
+        result.get(
+            "message",
+            "本地申请 Railway 实时连接租约失败"
+        )
+    )
+
+    local_lease_last_error = (
+        result.get(
+            "detail",
+            "--"
+        )
+    )
+
+    print(
+        ">>> ",
+        local_lease_last_message
+    )
+
+    if (
+        local_lease_last_error
+        not in [
+            "",
+            "--"
+        ]
+    ):
+        print(
+            ">>> ",
+            local_lease_last_error
+        )
+
+    return result
+
+
+def send_local_realtime_heartbeat():
+    global local_lease_active
+    global local_lease_last_message
+    global local_lease_last_error
+    global local_lease_last_heartbeat
+
+    if not realtime_control_configured():
+        return {
+            "ok":
+                False,
+
+            "message":
+                "未配置 Railway 实时控制接口"
+        }
+
+    result = post_realtime_control_action(
+        "heartbeat"
+    )
+
+    if result.get(
+        "ok"
+    ):
+        local_lease_active = (
+            True
+        )
+
+        local_lease_last_heartbeat = (
+            now_text()
+        )
+
+        local_lease_last_message = (
+            "本地实时连接租约心跳正常"
+        )
+
+        local_lease_last_error = "--"
+
+        return result
+
+    local_lease_active = (
+        False
+    )
+
+    local_lease_last_message = (
+        result.get(
+            "message",
+            "本地实时连接租约心跳失败"
+        )
+    )
+
+    local_lease_last_error = (
+        result.get(
+            "detail",
+            "--"
+        )
+    )
+
+    return result
+
+
+def release_local_realtime_lease():
+    global local_lease_active
+    global local_lease_last_message
+    global local_lease_last_error
+
+    local_lease_stop_event.set()
+
+    if not is_local_runtime():
+        return {
+            "ok":
+                True,
+
+            "message":
+                "当前不是本地模式，无需归还租约"
+        }
+
+    if not realtime_control_configured():
+        local_lease_active = (
+            False
+        )
+
+        return {
+            "ok":
+                True,
+
+            "message":
+                "未配置 Railway 接管接口，无需归还租约"
+        }
+
+    result = post_realtime_control_action(
+        "release"
+    )
+
+    local_lease_active = (
+        False
+    )
+
+    if result.get(
+        "ok"
+    ):
+        local_lease_last_message = (
+            "本地已归还 Railway 实时连接租约"
+        )
+
+        local_lease_last_error = "--"
+
+        print(
+            ">>> ",
+            local_lease_last_message
+        )
+
+        return result
+
+    local_lease_last_message = (
+        result.get(
+            "message",
+            "归还 Railway 实时连接租约失败"
+        )
+    )
+
+    local_lease_last_error = (
+        result.get(
+            "detail",
+            "--"
+        )
+    )
+
+    return result
+
+
+def local_realtime_heartbeat_worker():
+    while not local_lease_stop_event.is_set():
+        local_lease_stop_event.wait(
+            REALTIME_HEARTBEAT_INTERVAL_SECONDS
+        )
+
+        if local_lease_stop_event.is_set():
+            break
+
+        result = (
+            send_local_realtime_heartbeat()
+        )
+
+        if result.get(
+            "ok"
+        ):
+            continue
+
+        print(
+            ">>> 本地实时连接租约心跳异常：",
+            result.get(
+                "message",
+                "--"
+            )
+        )
+
+        reacquire_result = (
+            acquire_local_realtime_lease()
+        )
+
+        if not reacquire_result.get(
+            "ok"
+        ):
+            print(
+                ">>> 本地重新申请实时连接租约失败：",
+                reacquire_result.get(
+                    "message",
+                    "--"
+                )
+            )
+
+
+def start_local_realtime_heartbeat():
+    global local_lease_heartbeat_thread_started
+
+    if not is_local_runtime():
+        return {
+            "ok":
+                True,
+
+            "message":
+                "当前不是本地模式，无需启动心跳线程"
+        }
+
+    if not realtime_control_configured():
+        return {
+            "ok":
+                True,
+
+            "message":
+                "未配置 Railway 接管接口，使用旧版直连模式"
+        }
+
+    with local_lease_heartbeat_lock:
+        if local_lease_heartbeat_thread_started:
+            return {
+                "ok":
+                    True,
+
+                "message":
+                    "本地实时连接租约心跳线程已经在运行"
+            }
+
+        local_lease_heartbeat_thread_started = (
+            True
+        )
+
+        local_lease_stop_event.clear()
+
+        thread = threading.Thread(
+            target=
+                local_realtime_heartbeat_worker,
+
+            daemon=
+                True
+        )
+
+        thread.start()
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "本地实时连接租约心跳线程已启动"
+    }
+
+
+def cleanup_local_realtime_control():
+    try:
+        close_active_websocket(
+            reason=
+                "本地程序退出，正在关闭 Alpaca WebSocket"
+        )
+
+    except Exception:
+        pass
+
+    try:
+        release_local_realtime_lease()
+
+    except Exception:
+        pass
+
+
+atexit.register(
+    cleanup_local_realtime_control
+)
+
+
+# ============================================================
+# 判断当前实例是否可以打开 Alpaca WebSocket
+# ============================================================
+
+def realtime_stream_allowed(
+    test_mode=False
+):
+    if test_mode:
+        return True
+
+    if is_cloud_runtime():
+        return (
+            not
+            cloud_lease_active()
+        )
+
+    return True
+
+
+# ============================================================
+# 实时控制状态
+# ============================================================
+
+def get_realtime_control_status():
+    with realtime_control_lock:
+        lease_active = (
+            cloud_lease_active_locked()
+
+            if is_cloud_runtime()
+
+            else False
+        )
+
+        holder = (
+            cloud_lease_holder
+        )
+
+        expires_at = (
+            cloud_lease_expires_at_text
+        )
+
+        heartbeat = (
+            cloud_lease_last_heartbeat_text
+        )
+
+        message = (
+            cloud_lease_last_message
+        )
+
+        error = (
+            cloud_lease_last_error
+        )
+
+    return {
+        "runtime_mode":
+            REALTIME_RUNTIME_MODE,
+
+        "is_cloud_runtime":
+            is_cloud_runtime(),
+
+        "is_local_runtime":
+            is_local_runtime(),
+
+        "control_configured":
+            realtime_control_configured(),
+
+        "cloud_lease_active":
+            lease_active,
+
+        "cloud_lease_holder":
+            holder,
+
+        "cloud_lease_last_heartbeat":
+            heartbeat,
+
+        "cloud_lease_expires_at":
+            expires_at,
+
+        "cloud_lease_last_message":
+            message,
+
+        "cloud_lease_last_error":
+            error,
+
+        "local_client_id":
+            LOCAL_REALTIME_CLIENT_ID,
+
+        "local_lease_active":
+            local_lease_active,
+
+        "local_lease_last_heartbeat":
+            local_lease_last_heartbeat,
+
+        "local_lease_last_message":
+            local_lease_last_message,
+
+        "local_lease_last_error":
+            local_lease_last_error,
+
+        "stream_allowed":
+            realtime_stream_allowed(
+                test_mode=
+                    False
+            ),
+
+        "lease_timeout_seconds":
+            REALTIME_LEASE_TIMEOUT_SECONDS,
+
+        "heartbeat_interval_seconds":
+            REALTIME_HEARTBEAT_INTERVAL_SECONDS
+    }
 
 
 # ============================================================
@@ -2061,9 +3398,22 @@ def on_close(
         False
     )
 
-    stream_last_message = (
-        "WebSocket 已断开"
-    )
+    if (
+        is_cloud_runtime()
+
+        and
+
+        cloud_lease_active()
+    ):
+        stream_last_message = (
+            "Railway 实时 WebSocket 已暂停，"
+            "当前由本地开发环境临时接管"
+        )
+
+    else:
+        stream_last_message = (
+            "WebSocket 已断开"
+        )
 
     print(
         ">>> WebSocket 已断开 | "
@@ -2079,6 +3429,8 @@ def on_close(
 def run_stream(
     test_mode=False
 ):
+    global stream_last_message
+
     if not credentials_ready():
         print(
             "尚未填写 Alpaca API Key。"
@@ -2097,6 +3449,46 @@ def run_stream(
         )
 
         return
+
+    if is_cloud_runtime():
+        start_realtime_control_monitor()
+
+    if (
+        is_local_runtime()
+
+        and
+
+        not test_mode
+    ):
+        acquire_result = (
+            acquire_local_realtime_lease()
+        )
+
+        if not acquire_result.get(
+            "ok"
+        ):
+            print(
+                ">>> 本地未能接管 Railway 实时连接。"
+            )
+
+            print(
+                ">>> 为避免 Alpaca WebSocket 重复连接，"
+                "本地实时行情线程不会启动。"
+            )
+
+            return
+
+        start_local_realtime_heartbeat()
+
+        if realtime_control_configured():
+            print(
+                ">>> Railway 已释放实时连接，"
+                "本地将在 1 秒后连接 Alpaca。"
+            )
+
+            time.sleep(
+                1
+            )
 
     stream_url = (
         TEST_STREAM_URL
@@ -2120,55 +3512,132 @@ def run_stream(
             ">>> 动态股票池使用 HTTP Snapshot 补充"
         )
 
-    while not stop_event.is_set():
-        try:
-            ws = websocket.WebSocketApp(
-                stream_url,
-
-                on_open=
-                    on_open,
-
-                on_message=
-                    on_message,
-
-                on_error=
-                    on_error,
-
-                on_close=
-                    on_close
-            )
-
-            ws.run_forever(
-                ping_interval=
-                    20,
-
-                ping_timeout=
-                    10
-            )
-
-        except KeyboardInterrupt:
-            stop_event.set()
-
-            break
-
-        except Exception as exc:
-            print(
-                ">>> WebSocket 主循环异常：",
-                repr(
-                    exc
-                )
-            )
-
-        if stop_event.is_set():
-            break
-
         print(
-            ">>> 连接已断开，5 秒后自动重连"
+            ">>> 运行环境：",
+            REALTIME_RUNTIME_MODE
         )
 
-        time.sleep(
-            5
-        )
+    try:
+        while not stop_event.is_set():
+            if not realtime_stream_allowed(
+                test_mode=
+                    test_mode
+            ):
+                stream_last_message = (
+                    "Railway 实时 WebSocket 已暂停，"
+                    "当前由本地开发环境临时接管"
+                )
+
+                time.sleep(
+                    1
+                )
+
+                continue
+
+            ws = None
+
+            try:
+                ws = websocket.WebSocketApp(
+                    stream_url,
+
+                    on_open=
+                        on_open,
+
+                    on_message=
+                        on_message,
+
+                    on_error=
+                        on_error,
+
+                    on_close=
+                        on_close
+                )
+
+                set_active_websocket(
+                    ws
+                )
+
+                ws.run_forever(
+                    ping_interval=
+                        20,
+
+                    ping_timeout=
+                        10
+                )
+
+            except KeyboardInterrupt:
+                stop_event.set()
+
+                break
+
+            except Exception as exc:
+                print(
+                    ">>> WebSocket 主循环异常：",
+                    repr(
+                        exc
+                    )
+                )
+
+            finally:
+                clear_active_websocket(
+                    ws
+                )
+
+            if stop_event.is_set():
+                break
+
+            if (
+                is_cloud_runtime()
+
+                and
+
+                cloud_lease_active()
+            ):
+                print(
+                    ">>> Railway 实时连接已暂停，"
+                    "等待本地租约归还或超时。"
+                )
+
+                time.sleep(
+                    1
+                )
+
+                continue
+
+            print(
+                ">>> 连接已断开，5 秒后自动重连"
+            )
+
+            time.sleep(
+                5
+            )
+
+    finally:
+        if (
+            is_local_runtime()
+
+            and
+
+            not test_mode
+        ):
+            release_local_realtime_lease()
+
+
+def stop_realtime_stream():
+    stop_event.set()
+
+    close_active_websocket(
+        reason=
+            "已收到停止实时 WebSocket 请求"
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "实时 WebSocket 停止请求已发送"
+    }
 
 
 # ============================================================
@@ -2261,7 +3730,10 @@ def get_stream_status():
         "cache_symbol_count":
             len(
                 market_cache
-            )
+            ),
+
+        "realtime_control":
+            get_realtime_control_status()
     }
 
 
@@ -2297,6 +3769,16 @@ def main():
 
     print("=" * 76)
 
+    print(
+        "运行环境：",
+        REALTIME_RUNTIME_MODE
+    )
+
+    print(
+        "本地客户端标识：",
+        LOCAL_REALTIME_CLIENT_ID
+    )
+
     if not credentials_ready():
         print(
             "尚未填写 Alpaca API Key。"
@@ -2331,6 +3813,13 @@ def main():
         stop_event.set()
 
         dynamic_stop_event.set()
+
+        close_active_websocket(
+            reason=
+                "用户按下 Control + C，正在关闭实时连接"
+        )
+
+        release_local_realtime_lease()
 
         print()
 

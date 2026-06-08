@@ -52,6 +52,20 @@ import universe_manager
 # └── static/
 #     ├── style.css
 #     └── dashboard.js
+#
+# ============================================================
+# 本次修改记录：
+#
+# [新增：自动补漏展示]
+# 1. 为历史分钟线补漏 Scheduler 任务增加固定 ID
+# 2. 增加 get_history_backfill_automation_status()
+# 3. API 返回自动补漏频率与下次预计执行时间
+#
+# 如需撤销本次修改：
+# 1. 删除 get_history_backfill_automation_status()
+# 2. 删除历史补漏 scheduler.add_job() 中的
+#    id="history_backfill_job"
+# 3. 删除 API 返回值中的 automation 字段
 # ============================================================
 
 
@@ -188,6 +202,37 @@ def uptime_seconds():
             datetime.datetime.now()
             - PROGRAM_STARTED_AT
         ).total_seconds()
+    )
+
+
+# ============================================================
+# [新增：自动补漏展示]
+#
+# 将带时区的 datetime 统一输出为 UTC ISO 格式。
+# 前端 dashboard.js 会根据浏览器所在地区自动转换为本地时间。
+# ============================================================
+
+def utc_iso_text(
+    value
+):
+    if value is None:
+        return "--"
+
+    if value.tzinfo is None:
+        value = value.replace(
+            tzinfo=datetime.timezone.utc
+        )
+
+    return (
+        value
+        .astimezone(
+            datetime.timezone.utc
+        )
+        .isoformat()
+        .replace(
+            "+00:00",
+            "Z"
+        )
     )
 
 
@@ -2583,9 +2628,21 @@ scheduler.add_job(
         True
 )
 
+# ============================================================
+# [新增：自动补漏展示]
+#
+# 增加固定 ID：
+# id="history_backfill_job"
+#
+# 原有运行机制不变：
+# 每 6 小时自动执行一次补漏。
+# ============================================================
+
 scheduler.add_job(
     run_history_backfill,
     "interval",
+    id=
+        "history_backfill_job",
     seconds=
         HISTORY_BACKFILL_INTERVAL_SECONDS,
     max_instances=
@@ -2593,6 +2650,76 @@ scheduler.add_job(
     coalesce=
         True
 )
+
+
+# ============================================================
+# [新增：自动补漏展示]
+#
+# 返回自动补漏任务的状态：
+# 1. 是否已注册
+# 2. Scheduler 是否运行
+# 3. 首次补漏延迟
+# 4. 自动补漏频率
+# 5. 下次预计执行时间
+#
+# 只用于网页展示，不改变原有自动补漏逻辑。
+# ============================================================
+
+def get_history_backfill_automation_status():
+    next_run_at = "--"
+
+    job_exists = False
+
+    try:
+        job = (
+            scheduler.get_job(
+                "history_backfill_job"
+            )
+        )
+
+        job_exists = (
+            job is not None
+        )
+
+        if (
+            job is not None
+
+            and
+
+            job.next_run_time is not None
+        ):
+            next_run_at = (
+                utc_iso_text(
+                    job.next_run_time
+                )
+            )
+
+    except Exception:
+        next_run_at = "--"
+
+    return {
+        "enabled":
+            job_exists,
+
+        "scheduler_running":
+            scheduler.running,
+
+        "initial_delay_seconds":
+            INITIAL_BACKFILL_DELAY_SECONDS,
+
+        "interval_seconds":
+            HISTORY_BACKFILL_INTERVAL_SECONDS,
+
+        "interval_hours":
+            round(
+                HISTORY_BACKFILL_INTERVAL_SECONDS
+                / 3600,
+                2
+            ),
+
+        "next_run_at":
+            next_run_at
+    }
 
 
 # ============================================================
@@ -2764,6 +2891,10 @@ def system_status():
 
         "history_backfill":
             history_backfill.get_backfill_status(),
+
+        # [新增：自动补漏展示]
+        "history_backfill_automation":
+            get_history_backfill_automation_status(),
 
         "stats":
             runtime_stats
@@ -3306,7 +3437,11 @@ def history_backfill_status():
             True,
 
         "status":
-            history_backfill.get_backfill_status()
+            history_backfill.get_backfill_status(),
+
+        # [新增：自动补漏展示]
+        "automation":
+            get_history_backfill_automation_status()
     })
 
 
