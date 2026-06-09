@@ -88,6 +88,13 @@
 
             <div
                 class="menu-item"
+                onclick="showView('research', this)"
+            >
+                历史研究
+            </div>
+
+            <div
+                class="menu-item"
                 onclick="showView('generator', this)"
             >
                 Alpha 生成器
@@ -1206,6 +1213,147 @@
                     </thead>
 
                     <tbody id="symbolHistoryTable">
+                    </tbody>
+
+                </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- 历史研究 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-research"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <h2>
+                    历史研究窗口
+                </h2>
+
+                <div class="query-row">
+
+                    <select
+                        id="historicalResearchWindow"
+                        class="history-window-select"
+                        onchange="loadHistoricalResearch()"
+                    >
+                        <option value="30">
+                            最近 30 天
+                        </option>
+
+                        <option value="90" selected>
+                            最近 90 天
+                        </option>
+
+                        <option value="180">
+                            最近 180 天
+                        </option>
+                    </select>
+
+                    <button
+                        class="gray"
+                        onclick="loadHistoricalResearch()"
+                    >
+                        刷新研究指标
+                    </button>
+
+                </div>
+
+                <p id="historicalResearchMessage">
+                    状态：等待加载
+                </p>
+
+                <p
+                    id="historicalResearchCoverageHint"
+                    class="research-note"
+                >
+                    历史覆盖率会随着后台补漏逐步提升。
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>研究窗口</p>
+                    <h2 id="historicalResearchWindowDays">90 天</h2>
+                </div>
+
+                <div class="card">
+                    <p>已分析标的</p>
+                    <h2 id="historicalResearchSymbolCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>平均覆盖率</p>
+                    <h2 id="historicalResearchCoverage">0%</h2>
+                </div>
+
+                <div class="card">
+                    <p>分钟线记录数</p>
+                    <h2 id="historicalResearchMinuteRows">0</h2>
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>区间上涨</p>
+                    <h2 id="historicalResearchPositive">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>区间下跌</p>
+                    <h2 id="historicalResearchNegative">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>高波动标的</p>
+                    <h2 id="historicalResearchHighVolatility">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>低覆盖率标的</p>
+                    <h2 id="historicalResearchLowCoverage">0</h2>
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    中期历史研究指标
+                </h2>
+
+                <table>
+
+                    <thead>
+                        <tr>
+                            <th>Symbol</th>
+                            <th>趋势</th>
+                            <th>区间收益</th>
+                            <th>最大回撤</th>
+                            <th>年化波动率</th>
+                            <th>覆盖率</th>
+                            <th>交易日数</th>
+                            <th>区间最高</th>
+                            <th>区间最低</th>
+                            <th>近期量比</th>
+                        </tr>
+                    </thead>
+
+                    <tbody id="historicalResearchTable">
                     </tbody>
 
                 </table>

@@ -68,6 +68,7 @@ function showView(name, element) {
     if (element) element.classList.add("active");
 
     if (name === "history") loadHistoryDashboard();
+    if (name === "research") loadHistoricalResearch();
     if (name === "library") loadAlphas();
     if (name === "scanner") loadCandidates();
     if (name === "mutator") loadMutations();
@@ -1386,6 +1387,106 @@ async function loadAlphas() {
         `;
     });
 }
+
+/* ==========================================================
+   加载历史研究指标
+
+   只读取 historical_research.py 提供的只读 API。
+   不触发 Alpaca WebSocket，也不主动执行历史补漏。
+   ========================================================== */
+
+function historicalTrendBadgeClass(value) {
+    if (value === "强势上行") return "green";
+    if (value === "温和上行") return "blue";
+    if (value === "弱势下行") return "red";
+    if (value === "温和下行") return "amber";
+    return "purple";
+}
+
+function getHistoricalResearchWindowDays() {
+    const select = document.getElementById("historicalResearchWindow");
+    const value = Number(select ? select.value : 90);
+    return [30, 90, 180].includes(value) ? value : 90;
+}
+
+async function loadHistoricalResearch() {
+    const windowDays = getHistoricalResearchWindowDays();
+    const data = await fetchJsonSingleFlight(
+        `/api/historical-research/snapshot?window_days=${windowDays}&limit=100`,
+        { timeoutMs: 30000 }
+    );
+
+    const table = document.getElementById("historicalResearchTable");
+    if (!table) return;
+
+    table.innerHTML = "";
+
+    if (data.ok === false) {
+        setText("historicalResearchMessage", `状态：读取历史研究指标失败：${data.message || "--"}`);
+        setText("historicalResearchCoverageHint", `最近错误：${data.detail || data.message || "--"}`);
+        table.innerHTML = `
+            <tr>
+                <td colspan="10">读取历史研究指标失败：${esc(data.message || "--")}</td>
+            </tr>
+        `;
+        return;
+    }
+
+    const summary = data.summary || {};
+    const rows = asArray(data.rows);
+
+    setText("historicalResearchMessage", `状态：${data.message || "历史研究指标读取成功"}`);
+    setText("historicalResearchWindowDays", `${summary.window_days ?? windowDays} 天`);
+    setText("historicalResearchSymbolCount", summary.symbol_count ?? 0);
+    setText("historicalResearchCoverage", `${summary.average_coverage_pct ?? 0}%`);
+    setText("historicalResearchMinuteRows", summary.total_minute_rows ?? 0);
+    setText("historicalResearchPositive", summary.positive_count ?? 0);
+    setText("historicalResearchNegative", summary.negative_count ?? 0);
+    setText("historicalResearchHighVolatility", summary.high_volatility_count ?? 0);
+    setText("historicalResearchLowCoverage", summary.low_coverage_count ?? 0);
+
+    const lowCoverageCount = Number(summary.low_coverage_count ?? 0);
+    setText(
+        "historicalResearchCoverageHint",
+        lowCoverageCount > 0
+            ? `提示：当前有 ${lowCoverageCount} 只股票的历史覆盖率低于 70%。后续补齐历史分钟线后，指标会自动改善。`
+            : "历史覆盖率正常。"
+    );
+
+    if (rows.length === 0) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="10">当前窗口暂无可展示的历史研究指标</td>
+            </tr>
+        `;
+        return;
+    }
+
+    rows.forEach(item => {
+        const returnClass = Number(item.period_return_pct) >= 0 ? "green-text" : "red-text";
+        const coverageClass = Number(item.coverage_pct) >= 70 ? "green-text" : "red-text";
+
+        table.innerHTML += `
+            <tr>
+                <td><strong>${esc(item.symbol || "--")}</strong></td>
+                <td>
+                    <span class="badge ${historicalTrendBadgeClass(item.trend)}">
+                        ${esc(item.trend || "--")}
+                    </span>
+                </td>
+                <td class="${returnClass}">${esc(item.period_return_pct ?? "--")}%</td>
+                <td>${esc(item.max_drawdown_pct ?? "--")}%</td>
+                <td>${esc(item.annualized_volatility_pct ?? "--")}%</td>
+                <td class="${coverageClass}">${esc(item.coverage_pct ?? "--")}%</td>
+                <td>${esc(item.trading_days ?? 0)}</td>
+                <td>${esc(item.period_high ?? "--")}</td>
+                <td>${esc(item.period_low ?? "--")}</td>
+                <td>${esc(item.recent_volume_ratio ?? "--")}</td>
+            </tr>
+        `;
+    });
+}
+
 
 /* ==========================================================
    页面初始化与自动刷新
