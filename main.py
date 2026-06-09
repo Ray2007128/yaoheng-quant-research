@@ -25,6 +25,7 @@ from alpha_classifier import classify_alphas
 from alpha_mutator import AlphaMutator
 
 import history_backfill
+import historical_research
 import market_data
 import market_signal
 import signal_store
@@ -3944,6 +3945,40 @@ def history_backfill_run_now(
             "历史分钟线补漏任务已经在后台启动"
     })
 
+# ============================================================
+# API：历史研究指标
+#
+# 只读取 data/raw_bars 中已经保存的分钟线。
+# 不修改 WebSocket，不主动触发补漏。
+# ============================================================
+
+@app.get(
+    "/api/historical-research/status"
+)
+def historical_research_status():
+    return JSONResponse(
+        historical_research
+        .get_research_status()
+    )
+
+
+@app.get(
+    "/api/historical-research/snapshot"
+)
+def historical_research_snapshot(
+    window_days: int = 90,
+    limit: int = 100
+):
+    return JSONResponse(
+        historical_research
+        .get_historical_research_snapshot(
+            window_days=
+                window_days,
+
+            limit=
+                limit
+        )
+    )
 
 # ============================================================
 # API：Railway 与本地实时连接主备切换
