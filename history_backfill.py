@@ -1,7 +1,9 @@
 import copy
 import datetime
 import json
+import os
 import threading
+import time
 
 from pathlib import Path
 
@@ -12,15 +14,15 @@ import market_data
 
 # ============================================================
 # 曜衡 AI 投研台
-# 历史分钟线自动补漏模块
+# 历史分钟线自动补漏模块 v2
 #
 # 功能：
-# 1. 检查本地已经保存的最后一条分钟线时间
-# 2. 判断程序离线期间是否存在历史缺口
-# 3. 从 Alpaca 拉取缺失的 1 分钟 K 线
-# 4. 将缺失行情保存到 data/raw_bars/
-# 5. 自动去重，避免重复写入同一条分钟线
-# 6. 为后续重新计算历史信号提供原始数据
+# 1. 从 Alpaca 拉取缺失的 1 分钟 K 线
+# 2. 将原始分钟线保存到 data/raw_bars/
+# 3. 按 symbol + timestamp 自动去重
+# 4. 优先修补最近缺口，再逐轮向前扩展至 180 天
+# 5. 每次只处理有限时间分段，避免 Railway 单次任务过重
+# 6. 保留原有对外函数，兼容 main.py 与 Dashboard
 #
 # 当前仅用于研究与模拟分析，不涉及真实交易。
 # ============================================================
@@ -61,25 +63,113 @@ HISTORICAL_BARS_URL = (
 
 
 # ============================================================
-# 参数设置
+# 环境变量工具
 # ============================================================
 
-# 第一次运行时，默认向前补多少天。
-# 之后会根据本地最后保存时间自动判断缺口。
-DEFAULT_INITIAL_LOOKBACK_DAYS = 5
+def env_int(
+    name,
+    default
+):
+    try:
+        return int(
+            os.getenv(
+                name,
+                str(
+                    default
+                )
+            )
+        )
 
-# 单次自动补漏最多向前追溯多少天。
-# 避免第一次误操作时拉取过多数据。
-MAX_BACKFILL_DAYS = 30
+    except Exception:
+        return default
+
+
+def env_float(
+    name,
+    default
+):
+    try:
+        return float(
+            os.getenv(
+                name,
+                str(
+                    default
+                )
+            )
+        )
+
+    except Exception:
+        return default
+
+
+# ============================================================
+# 参数设置
+#
+# 可在 Railway Variables 中覆盖，不需要修改代码。
+# ============================================================
+
+# 没有任何本地历史时，先补最近多少天，确保页面尽快可用。
+DEFAULT_INITIAL_LOOKBACK_DAYS = env_int(
+    "HISTORY_INITIAL_LOOKBACK_DAYS",
+    5
+)
+
+# 历史研究最长目标窗口。
+TARGET_HISTORY_DAYS = env_int(
+    "HISTORY_TARGET_DAYS",
+    180
+)
+
+# 兼容旧变量名：单次补漏允许追溯的最长总范围。
+MAX_BACKFILL_DAYS = TARGET_HISTORY_DAYS
+
+# 默认模式下，每次向更早时间扩展多少天。
+BACKWARD_CHUNK_DAYS = env_int(
+    "HISTORY_BACKWARD_CHUNK_DAYS",
+    5
+)
+
+# 默认模式下，如果最近数据存在缺口，每次向最新方向推进多少天。
+FORWARD_CHUNK_DAYS = env_int(
+    "HISTORY_FORWARD_CHUNK_DAYS",
+    3
+)
+
+# 显式指定长区间时，按多少天拆分请求。
+REQUEST_WINDOW_DAYS = env_int(
+    "HISTORY_REQUEST_WINDOW_DAYS",
+    5
+)
+
+# 避免刚写入数据后反复请求几分钟级微小缺口。
+MIN_FORWARD_GAP_MINUTES = env_int(
+    "HISTORY_MIN_FORWARD_GAP_MINUTES",
+    5
+)
 
 # 每批最多向 Alpaca 提交多少只股票。
-SYMBOL_BATCH_SIZE = 20
+SYMBOL_BATCH_SIZE = env_int(
+    "HISTORY_SYMBOL_BATCH_SIZE",
+    20
+)
 
 # Alpaca 单页最多返回多少条分钟线。
-PAGE_LIMIT = 10000
+PAGE_LIMIT = env_int(
+    "HISTORY_PAGE_LIMIT",
+    10000
+)
 
 # HTTP 请求超时。
-REQUEST_TIMEOUT_SECONDS = 30
+REQUEST_TIMEOUT_SECONDS = env_int(
+    "HISTORY_REQUEST_TIMEOUT_SECONDS",
+    30
+)
+
+# 请求之间短暂停顿，降低突发请求压力。
+REQUEST_PAUSE_SECONDS = env_float(
+    "HISTORY_REQUEST_PAUSE_SECONDS",
+    0.15
+)
 
 # 分钟线周期。
 TIMEFRAME = "1Min"
@@ -120,6 +210,14 @@ backfill_last_fetched_rows = 0
 backfill_last_saved_rows = 0
 
 backfill_last_files_updated = 0
+
+backfill_last_mode = "--"
+
+backfill_last_window_count = 0
+
+backfill_oldest_local_timestamp = "--"
+
+backfill_latest_local_timestamp = "--"
 
 
 # ============================================================
@@ -217,6 +315,39 @@ def date_text_from_timestamp(
 
     return parsed.strftime(
         "%Y-%m-%d"
+    )
+
+
+def normalize_utc_datetime(
+    value,
+    fallback=None
+):
+    if value is None:
+        return fallback
+
+    if isinstance(
+        value,
+        str
+    ):
+        parsed = parse_timestamp(
+            value
+        )
+
+        return parsed or fallback
+
+    if not isinstance(
+        value,
+        datetime.datetime
+    ):
+        return fallback
+
+    if value.tzinfo is None:
+        value = value.replace(
+            tzinfo=datetime.timezone.utc
+        )
+
+    return value.astimezone(
+        datetime.timezone.utc
     )
 
 
@@ -333,6 +464,41 @@ def read_jsonl_file(
     return rows
 
 
+def iter_jsonl_file(
+    path
+):
+    if not path.exists():
+        return
+
+    try:
+        with path.open(
+            "r",
+            encoding="utf-8"
+        ) as file:
+            for line in file:
+                clean_line = line.strip()
+
+                if not clean_line:
+                    continue
+
+                try:
+                    row = json.loads(
+                        clean_line
+                    )
+
+                except Exception:
+                    continue
+
+                if isinstance(
+                    row,
+                    dict
+                ):
+                    yield row
+
+    except Exception:
+        return
+
+
 def write_jsonl_file(
     path,
     rows
@@ -417,11 +583,22 @@ def chunk_symbols(
         len(
             clean_symbols
         ),
-        chunk_size
+        max(
+            1,
+            int(
+                chunk_size
+            )
+        )
     ):
         yield clean_symbols[
             index:
-            index + chunk_size
+            index
+            + max(
+                1,
+                int(
+                    chunk_size
+                )
+            )
         ]
 
 
@@ -469,6 +646,45 @@ def load_state():
     )
 
 
+def serialize_windows(
+    windows
+):
+    result = []
+
+    for item in windows or []:
+        result.append({
+            "kind":
+                item.get(
+                    "kind",
+                    "--"
+                ),
+
+            "symbol_count":
+                len(
+                    item.get(
+                        "symbols",
+                        []
+                    )
+                ),
+
+            "start":
+                utc_text(
+                    item.get(
+                        "start"
+                    )
+                ),
+
+            "end":
+                utc_text(
+                    item.get(
+                        "end"
+                    )
+                )
+        })
+
+    return result
+
+
 def save_state(
     extra_data=None
 ):
@@ -507,7 +723,31 @@ def save_state(
             backfill_last_saved_rows,
 
         "backfill_last_files_updated":
-            backfill_last_files_updated
+            backfill_last_files_updated,
+
+        "backfill_last_mode":
+            backfill_last_mode,
+
+        "backfill_last_window_count":
+            backfill_last_window_count,
+
+        "backfill_oldest_local_timestamp":
+            backfill_oldest_local_timestamp,
+
+        "backfill_latest_local_timestamp":
+            backfill_latest_local_timestamp,
+
+        "target_history_days":
+            TARGET_HISTORY_DAYS,
+
+        "backward_chunk_days":
+            BACKWARD_CHUNK_DAYS,
+
+        "forward_chunk_days":
+            FORWARD_CHUNK_DAYS,
+
+        "request_window_days":
+            REQUEST_WINDOW_DAYS
     }
 
     if isinstance(
@@ -527,27 +767,55 @@ def save_state(
 
 
 # ============================================================
-# 检查本地最后保存的分钟线时间
+# 检查本地分钟线覆盖区间
 # ============================================================
 
-def find_latest_local_bar_timestamp():
+def scan_local_symbol_coverage(
+    symbols=None
+):
     ensure_directories()
 
-    latest_timestamp = None
-
-    jsonl_files = sorted(
-        RAW_BARS_DIR.glob(
-            "*.jsonl"
-        ),
-        reverse=True
-    )
-
-    for path in jsonl_files:
-        rows = read_jsonl_file(
-            path
+    selected_symbols = (
+        set(
+            unique_symbols(
+                symbols
+            )
         )
 
-        for row in rows:
+        if symbols is not None
+
+        else None
+    )
+
+    coverage = {}
+
+    for path in sorted(
+        RAW_BARS_DIR.glob(
+            "*.jsonl"
+        )
+    ):
+        for row in iter_jsonl_file(
+            path
+        ):
+            symbol = str(
+                row.get(
+                    "symbol",
+                    ""
+                )
+            ).strip().upper()
+
+            if not symbol:
+                continue
+
+            if (
+                selected_symbols is not None
+
+                and
+
+                symbol not in selected_symbols
+            ):
+                continue
+
             parsed = parse_timestamp(
                 row.get(
                     "timestamp"
@@ -557,100 +825,429 @@ def find_latest_local_bar_timestamp():
             if parsed is None:
                 continue
 
-            if (
-                latest_timestamp is None
-                or
-                parsed > latest_timestamp
-            ):
-                latest_timestamp = (
-                    parsed
-                )
+            item = coverage.setdefault(
+                symbol,
+                {
+                    "earliest":
+                        parsed,
 
-        if latest_timestamp is not None:
-            break
+                    "latest":
+                        parsed,
 
-    return latest_timestamp
+                    "row_count":
+                        0
+                }
+            )
+
+            if parsed < item[
+                "earliest"
+            ]:
+                item[
+                    "earliest"
+                ] = parsed
+
+            if parsed > item[
+                "latest"
+            ]:
+                item[
+                    "latest"
+                ] = parsed
+
+            item[
+                "row_count"
+            ] += 1
+
+    return coverage
 
 
-# ============================================================
-# 计算本次补漏的起止区间
-# ============================================================
-
-def determine_backfill_window(
-    start_time=None,
-    end_time=None
+def summarize_coverage(
+    coverage
 ):
-    current_time = (
+    values = list(
+        (
+            coverage
+            or
+            {}
+        ).values()
+    )
+
+    if not values:
+        return {
+            "symbol_count":
+                0,
+
+            "row_count":
+                0,
+
+            "earliest":
+                None,
+
+            "latest":
+                None
+        }
+
+    return {
+        "symbol_count":
+            len(
+                values
+            ),
+
+        "row_count":
+            sum(
+                int(
+                    item.get(
+                        "row_count",
+                        0
+                    )
+                )
+
+                for item in values
+            ),
+
+        "earliest":
+            min(
+                item[
+                    "earliest"
+                ]
+
+                for item in values
+            ),
+
+        "latest":
+            max(
+                item[
+                    "latest"
+                ]
+
+                for item in values
+            )
+    }
+
+
+def find_latest_local_bar_timestamp():
+    """
+    兼容旧调用：返回全部本地分钟线中最新时间。
+    """
+
+    return summarize_coverage(
+        scan_local_symbol_coverage()
+    ).get(
+        "latest"
+    )
+
+
+def find_earliest_local_bar_timestamp():
+    return summarize_coverage(
+        scan_local_symbol_coverage()
+    ).get(
+        "earliest"
+    )
+
+
+# ============================================================
+# 构造分段补漏计划
+# ============================================================
+
+def split_time_window(
+    start_time,
+    end_time,
+    segment_days=REQUEST_WINDOW_DAYS,
+    kind="manual_range",
+    symbols=None
+):
+    start = normalize_utc_datetime(
+        start_time
+    )
+
+    end = normalize_utc_datetime(
         end_time
+    )
+
+    if (
+        start is None
+
         or
-        utc_now()
+
+        end is None
+
+        or
+
+        start >= end
+    ):
+        return []
+
+    clean_segment_days = max(
+        1,
+        int(
+            segment_days
+        )
     )
 
-    if current_time.tzinfo is None:
-        current_time = (
-            current_time.replace(
-                tzinfo=datetime.timezone.utc
+    result = []
+
+    cursor = start
+
+    while cursor < end:
+        segment_end = min(
+            end,
+            cursor
+            + datetime.timedelta(
+                days=
+                    clean_segment_days
             )
         )
 
-    current_time = (
-        current_time.astimezone(
-            datetime.timezone.utc
+        result.append({
+            "kind":
+                kind,
+
+            "symbols":
+                unique_symbols(
+                    symbols
+                ),
+
+            "start":
+                cursor,
+
+            "end":
+                segment_end
+        })
+
+        cursor = segment_end
+
+    return result
+
+
+def build_default_backfill_plan(
+    symbols,
+    current_time=None
+):
+    clean_symbols = unique_symbols(
+        symbols
+    )
+
+    current = normalize_utc_datetime(
+        current_time,
+        fallback=utc_now()
+    )
+
+    coverage = scan_local_symbol_coverage(
+        clean_symbols
+    )
+
+    summary = summarize_coverage(
+        coverage
+    )
+
+    target_start = (
+        current
+        - datetime.timedelta(
+            days=
+                TARGET_HISTORY_DAYS
         )
     )
 
-    if start_time is not None:
-        if start_time.tzinfo is None:
-            start_time = (
-                start_time.replace(
-                    tzinfo=datetime.timezone.utc
-                )
-            )
+    if not summary.get(
+        "symbol_count"
+    ):
+        return [
+            {
+                "kind":
+                    "seed_recent",
 
-        start_time = (
-            start_time.astimezone(
-                datetime.timezone.utc
-            )
+                "symbols":
+                    clean_symbols,
+
+                "start":
+                    current
+                    - datetime.timedelta(
+                        days=
+                            DEFAULT_INITIAL_LOOKBACK_DAYS
+                    ),
+
+                "end":
+                    current
+            }
+        ], coverage
+
+    windows = []
+
+    # 1. 先修补最近缺口。每只股票独立判断最后保存时间，
+    #    避免某一只股票较新而掩盖其他股票的缺口。
+    forward_needed = {}
+
+    for symbol in clean_symbols:
+        item = coverage.get(
+            symbol
         )
 
-    else:
-        latest_local_timestamp = (
-            find_latest_local_bar_timestamp()
-        )
-
-        if latest_local_timestamp is not None:
-            start_time = (
-                latest_local_timestamp
-                + datetime.timedelta(
-                    minutes=1
-                )
-            )
-
-        else:
-            start_time = (
-                current_time
+        if item is None:
+            needed_start = (
+                current
                 - datetime.timedelta(
                     days=
                         DEFAULT_INITIAL_LOOKBACK_DAYS
                 )
             )
 
-    earliest_allowed_time = (
-        current_time
+        else:
+            needed_start = (
+                item[
+                    "latest"
+                ]
+                + datetime.timedelta(
+                    minutes=1
+                )
+            )
+
+        if (
+            current
+            - needed_start
+        ) >= datetime.timedelta(
+            minutes=
+                MIN_FORWARD_GAP_MINUTES
+        ):
+            forward_needed[
+                symbol
+            ] = needed_start
+
+    if forward_needed:
+        forward_start = min(
+            forward_needed.values()
+        )
+
+        forward_end = min(
+            current,
+            forward_start
+            + datetime.timedelta(
+                days=
+                    FORWARD_CHUNK_DAYS
+            )
+        )
+
+        forward_symbols = [
+            symbol
+
+            for symbol, needed_start
+            in forward_needed.items()
+
+            if needed_start <= forward_end
+        ]
+
+        windows.append({
+            "kind":
+                "fill_forward_gap",
+
+            "symbols":
+                forward_symbols,
+
+            "start":
+                forward_start,
+
+            "end":
+                forward_end
+        })
+
+    # 2. 每轮再向更早时间扩展一小段，逐步补齐 180 天。
+    oldest_local = summary.get(
+        "earliest"
+    )
+
+    if (
+        oldest_local is not None
+
+        and
+
+        oldest_local > target_start
+    ):
+        backward_end = oldest_local
+
+        backward_start = max(
+            target_start,
+            backward_end
+            - datetime.timedelta(
+                days=
+                    BACKWARD_CHUNK_DAYS
+            )
+        )
+
+        if backward_start < backward_end:
+            windows.append({
+                "kind":
+                    "extend_backward",
+
+                "symbols":
+                    clean_symbols,
+
+                "start":
+                    backward_start,
+
+                "end":
+                    backward_end
+            })
+
+    return windows, coverage
+
+
+def determine_backfill_window(
+    start_time=None,
+    end_time=None
+):
+    """
+    兼容旧调用：返回一个安全区间。
+
+    新版默认任务由 build_default_backfill_plan() 生成多个小窗口。
+    """
+
+    current = normalize_utc_datetime(
+        end_time,
+        fallback=utc_now()
+    )
+
+    if start_time is not None:
+        start = normalize_utc_datetime(
+            start_time,
+            fallback=(
+                current
+                - datetime.timedelta(
+                    days=
+                        DEFAULT_INITIAL_LOOKBACK_DAYS
+                )
+            )
+        )
+
+    else:
+        latest = find_latest_local_bar_timestamp()
+
+        start = (
+            latest
+            + datetime.timedelta(
+                minutes=1
+            )
+
+            if latest is not None
+
+            else current
+            - datetime.timedelta(
+                days=
+                    DEFAULT_INITIAL_LOOKBACK_DAYS
+            )
+        )
+
+    earliest_allowed = (
+        current
         - datetime.timedelta(
             days=
-                MAX_BACKFILL_DAYS
+                TARGET_HISTORY_DAYS
         )
     )
 
-    if start_time < earliest_allowed_time:
-        start_time = (
-            earliest_allowed_time
-        )
-
     return (
-        start_time,
-        current_time
+        max(
+            start,
+            earliest_allowed
+        ),
+        current
     )
 
 
@@ -688,7 +1285,7 @@ def fetch_minute_bars_for_batch(
                 "尚未填写 Alpaca API Key",
 
             "detail": (
-                "请先在 market_data.py 中填写 "
+                "请在本地 .env 或 Railway Variables 中填写 "
                 "ALPACA_API_KEY 和 ALPACA_SECRET_KEY。"
             ),
 
@@ -896,6 +1493,11 @@ def fetch_minute_bars_for_batch(
         if not page_token:
             break
 
+        if REQUEST_PAUSE_SECONDS > 0:
+            time.sleep(
+                REQUEST_PAUSE_SECONDS
+            )
+
     return {
         "ok":
             True,
@@ -968,6 +1570,11 @@ def fetch_missing_minute_bars(
                 []
             )
         )
+
+        if REQUEST_PAUSE_SECONDS > 0:
+            time.sleep(
+                REQUEST_PAUSE_SECONDS
+            )
 
     return {
         "ok":
@@ -1160,6 +1767,10 @@ def backfill_missing_history(
     global backfill_last_fetched_rows
     global backfill_last_saved_rows
     global backfill_last_files_updated
+    global backfill_last_mode
+    global backfill_last_window_count
+    global backfill_oldest_local_timestamp
+    global backfill_latest_local_timestamp
 
     acquired = backfill_lock.acquire(
         blocking=False
@@ -1174,13 +1785,21 @@ def backfill_missing_history(
                 "历史分钟线补漏任务正在运行，请稍后再试"
         }
 
-    backfill_running = (
-        True
-    )
+    backfill_running = True
 
-    backfill_last_attempt = (
-        now_text()
-    )
+    backfill_last_attempt = now_text()
+
+    backfill_last_error = "--"
+
+    backfill_last_fetched_rows = 0
+
+    backfill_last_saved_rows = 0
+
+    backfill_last_files_updated = 0
+
+    backfill_last_window_count = 0
+
+    windows = []
 
     try:
         ensure_directories()
@@ -1193,39 +1812,110 @@ def backfill_missing_history(
             else get_scan_symbols()
         )
 
-        (
-            calculated_start_time,
-            calculated_end_time
-        ) = determine_backfill_window(
-            start_time=
-                start_time,
-
-            end_time=
-                end_time
+        backfill_last_symbol_count = len(
+            selected_symbols
         )
 
-        backfill_last_start = (
-            utc_text(
-                calculated_start_time
+        current_time = normalize_utc_datetime(
+            end_time,
+            fallback=utc_now()
+        )
+
+        if start_time is not None:
+            manual_start = normalize_utc_datetime(
+                start_time
             )
+
+            earliest_allowed = (
+                current_time
+                - datetime.timedelta(
+                    days=
+                        TARGET_HISTORY_DAYS
+                )
+            )
+
+            if manual_start is None:
+                return {
+                    "ok":
+                        False,
+
+                    "message":
+                        "手动补漏开始时间格式无效"
+                }
+
+            manual_start = max(
+                manual_start,
+                earliest_allowed
+            )
+
+            windows = split_time_window(
+                start_time=
+                    manual_start,
+
+                end_time=
+                    current_time,
+
+                segment_days=
+                    REQUEST_WINDOW_DAYS,
+
+                kind=
+                    "manual_range",
+
+                symbols=
+                    selected_symbols
+            )
+
+            backfill_last_mode = (
+                "manual_range"
+            )
+
+        else:
+            windows, _ = build_default_backfill_plan(
+                symbols=
+                    selected_symbols,
+
+                current_time=
+                    current_time
+            )
+
+            backfill_last_mode = (
+                "staged_auto"
+            )
+
+        backfill_last_window_count = len(
+            windows
         )
 
-        backfill_last_end = (
-            utc_text(
-                calculated_end_time
-            )
-        )
+        if windows:
+            backfill_last_start = utc_text(
+                min(
+                    item[
+                        "start"
+                    ]
 
-        backfill_last_symbol_count = (
-            len(
-                selected_symbols
+                    for item in windows
+                )
             )
-        )
+
+            backfill_last_end = utc_text(
+                max(
+                    item[
+                        "end"
+                    ]
+
+                    for item in windows
+                )
+            )
+
+        else:
+            backfill_last_start = "--"
+
+            backfill_last_end = "--"
 
         print("=" * 76)
 
         print(
-            "曜衡 AI 投研台：历史分钟线自动补漏"
+            "曜衡 AI 投研台：历史分钟线自动补漏 v2"
         )
 
         print("=" * 76)
@@ -1236,27 +1926,44 @@ def backfill_missing_history(
         )
 
         print(
-            "开始时间：",
-            backfill_last_start
+            "执行模式：",
+            backfill_last_mode
         )
 
         print(
-            "结束时间：",
-            backfill_last_end
+            "分段数量：",
+            backfill_last_window_count
         )
 
-        if (
-            calculated_start_time
-            >=
-            calculated_end_time
-        ):
-            backfill_last_message = (
-                "本地历史分钟线已经是最新状态，无需补漏"
+        if not windows:
+            coverage = scan_local_symbol_coverage(
+                selected_symbols
             )
 
-            backfill_last_error = "--"
+            coverage_summary = summarize_coverage(
+                coverage
+            )
 
-            save_state()
+            backfill_oldest_local_timestamp = utc_text(
+                coverage_summary.get(
+                    "earliest"
+                )
+            )
+
+            backfill_latest_local_timestamp = utc_text(
+                coverage_summary.get(
+                    "latest"
+                )
+            )
+
+            backfill_last_message = (
+                "本地历史分钟线已经覆盖目标窗口，暂无需要补漏的分段"
+            )
+
+            save_state({
+                "planned_windows":
+                    []
+            })
 
             return {
                 "ok":
@@ -1269,99 +1976,155 @@ def backfill_missing_history(
                     0,
 
                 "saved_rows":
+                    0,
+
+                "window_count":
                     0
             }
 
-        fetch_result = (
-            fetch_missing_minute_bars(
+        for index, window in enumerate(
+            windows,
+            start=1
+        ):
+            print("-" * 76)
+
+            print(
+                f">>> 分段 {index} / {len(windows)} | "
+                f"{window.get('kind', '--')} | "
+                f"{utc_text(window.get('start'))} -> "
+                f"{utc_text(window.get('end'))}"
+            )
+
+            fetch_result = fetch_missing_minute_bars(
                 symbols=
-                    selected_symbols,
+                    window.get(
+                        "symbols",
+                        []
+                    ),
 
                 start_time=
-                    calculated_start_time,
+                    window.get(
+                        "start"
+                    ),
 
                 end_time=
-                    calculated_end_time
+                    window.get(
+                        "end"
+                    )
             )
-        )
 
-        backfill_last_fetched_rows = (
-            len(
-                fetch_result.get(
-                    "rows",
-                    []
+            fetched_rows = fetch_result.get(
+                "rows",
+                []
+            )
+
+            backfill_last_fetched_rows += len(
+                fetched_rows
+            )
+
+            if not fetch_result.get(
+                "ok"
+            ):
+                backfill_last_message = (
+                    fetch_result.get(
+                        "message",
+                        "历史分钟线补漏失败"
+                    )
+                )
+
+                backfill_last_error = (
+                    fetch_result.get(
+                        "detail",
+                        "--"
+                    )
+                )
+
+                save_state({
+                    "planned_windows":
+                        serialize_windows(
+                            windows
+                        ),
+
+                    "failed_window":
+                        serialize_windows([
+                            window
+                        ])[0]
+                })
+
+                return {
+                    "ok":
+                        False,
+
+                    "message":
+                        backfill_last_message,
+
+                    "detail":
+                        backfill_last_error,
+
+                    "fetched_rows":
+                        backfill_last_fetched_rows,
+
+                    "saved_rows":
+                        backfill_last_saved_rows
+                }
+
+            save_result = save_raw_bars(
+                fetched_rows
+            )
+
+            backfill_last_saved_rows += int(
+                save_result.get(
+                    "saved_rows",
+                    0
                 )
             )
-        )
 
-        if not fetch_result.get(
-            "ok"
-        ):
-            backfill_last_message = (
-                fetch_result.get(
-                    "message",
-                    "历史分钟线补漏失败"
+            backfill_last_files_updated += int(
+                save_result.get(
+                    "files_updated",
+                    0
                 )
             )
 
-            backfill_last_error = (
-                fetch_result.get(
-                    "detail",
-                    "--"
-                )
-            )
+        coverage = scan_local_symbol_coverage(
+            selected_symbols
+        )
 
-            save_state()
+        coverage_summary = summarize_coverage(
+            coverage
+        )
 
-            return {
-                "ok":
-                    False,
-
-                "message":
-                    backfill_last_message,
-
-                "detail":
-                    backfill_last_error
-            }
-
-        save_result = (
-            save_raw_bars(
-                fetch_result.get(
-                    "rows",
-                    []
-                )
+        backfill_oldest_local_timestamp = utc_text(
+            coverage_summary.get(
+                "earliest"
             )
         )
 
-        backfill_last_saved_rows = (
-            save_result.get(
-                "saved_rows",
-                0
+        backfill_latest_local_timestamp = utc_text(
+            coverage_summary.get(
+                "latest"
             )
         )
 
-        backfill_last_files_updated = (
-            save_result.get(
-                "files_updated",
-                0
-            )
-        )
-
-        backfill_last_success = (
-            now_text()
-        )
+        backfill_last_success = now_text()
 
         backfill_last_error = "--"
 
         backfill_last_message = (
-            f"历史分钟线补漏完成，"
+            f"历史分钟线分段补漏完成，"
+            f"处理 {len(windows)} 个分段，"
             f"拉取 {backfill_last_fetched_rows} 条，"
             f"新增保存 {backfill_last_saved_rows} 条"
         )
 
         save_state({
             "latest_completed_end":
-                backfill_last_end
+                backfill_last_end,
+
+            "planned_windows":
+                serialize_windows(
+                    windows
+                )
         })
 
         print(
@@ -1377,6 +2140,9 @@ def backfill_missing_history(
             "message":
                 backfill_last_message,
 
+            "mode":
+                backfill_last_mode,
+
             "start_time":
                 backfill_last_start,
 
@@ -1385,6 +2151,16 @@ def backfill_missing_history(
 
             "symbol_count":
                 backfill_last_symbol_count,
+
+            "window_count":
+                len(
+                    windows
+                ),
+
+            "windows":
+                serialize_windows(
+                    windows
+                ),
 
             "fetched_rows":
                 backfill_last_fetched_rows,
@@ -1395,6 +2171,15 @@ def backfill_missing_history(
             "files_updated":
                 backfill_last_files_updated,
 
+            "oldest_local_timestamp":
+                backfill_oldest_local_timestamp,
+
+            "latest_local_timestamp":
+                backfill_latest_local_timestamp,
+
+            "target_history_days":
+                TARGET_HISTORY_DAYS,
+
             "data_directory":
                 str(
                     RAW_BARS_DIR
@@ -1402,17 +2187,20 @@ def backfill_missing_history(
         }
 
     except Exception as exc:
-        backfill_last_error = (
-            repr(
-                exc
-            )
+        backfill_last_error = repr(
+            exc
         )
 
         backfill_last_message = (
             "历史分钟线补漏异常"
         )
 
-        save_state()
+        save_state({
+            "planned_windows":
+                serialize_windows(
+                    windows
+                )
+        })
 
         return {
             "ok":
@@ -1426,9 +2214,7 @@ def backfill_missing_history(
         }
 
     finally:
-        backfill_running = (
-            False
-        )
+        backfill_running = False
 
         backfill_lock.release()
 
@@ -1438,39 +2224,191 @@ def backfill_missing_history(
 # ============================================================
 
 def get_backfill_status():
+    saved_state = load_state()
+
     return {
         "running":
             backfill_running,
 
         "last_attempt":
-            backfill_last_attempt,
+            (
+                backfill_last_attempt
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_last_attempt",
+                    "--"
+                )
+            ),
 
         "last_success":
-            backfill_last_success,
+            (
+                backfill_last_success
+
+                if backfill_last_success != "--"
+
+                else saved_state.get(
+                    "backfill_last_success",
+                    "--"
+                )
+            ),
 
         "last_message":
-            backfill_last_message,
+            (
+                backfill_last_message
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_last_message",
+                    backfill_last_message
+                )
+            ),
 
         "last_error":
-            backfill_last_error,
+            (
+                backfill_last_error
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_last_error",
+                    "--"
+                )
+            ),
 
         "last_start":
-            backfill_last_start,
+            (
+                backfill_last_start
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_last_start",
+                    "--"
+                )
+            ),
 
         "last_end":
-            backfill_last_end,
+            (
+                backfill_last_end
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_last_end",
+                    "--"
+                )
+            ),
 
         "last_symbol_count":
-            backfill_last_symbol_count,
+            (
+                backfill_last_symbol_count
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_last_symbol_count",
+                    0
+                )
+            ),
 
         "last_fetched_rows":
-            backfill_last_fetched_rows,
+            (
+                backfill_last_fetched_rows
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_last_fetched_rows",
+                    0
+                )
+            ),
 
         "last_saved_rows":
-            backfill_last_saved_rows,
+            (
+                backfill_last_saved_rows
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_last_saved_rows",
+                    0
+                )
+            ),
 
         "last_files_updated":
-            backfill_last_files_updated,
+            (
+                backfill_last_files_updated
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_last_files_updated",
+                    0
+                )
+            ),
+
+        "last_mode":
+            (
+                backfill_last_mode
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_last_mode",
+                    "--"
+                )
+            ),
+
+        "last_window_count":
+            (
+                backfill_last_window_count
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_last_window_count",
+                    0
+                )
+            ),
+
+        "oldest_local_timestamp":
+            (
+                backfill_oldest_local_timestamp
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_oldest_local_timestamp",
+                    "--"
+                )
+            ),
+
+        "latest_local_timestamp":
+            (
+                backfill_latest_local_timestamp
+
+                if backfill_last_attempt != "--"
+
+                else saved_state.get(
+                    "backfill_latest_local_timestamp",
+                    "--"
+                )
+            ),
+
+        "target_history_days":
+            TARGET_HISTORY_DAYS,
+
+        "backward_chunk_days":
+            BACKWARD_CHUNK_DAYS,
+
+        "forward_chunk_days":
+            FORWARD_CHUNK_DAYS,
+
+        "request_window_days":
+            REQUEST_WINDOW_DAYS,
 
         "data_directory":
             str(
@@ -1491,14 +2429,12 @@ def main():
     print("=" * 76)
 
     print(
-        "曜衡 AI 投研台：历史分钟线补漏测试"
+        "曜衡 AI 投研台：历史分钟线补漏测试 v2"
     )
 
     print("=" * 76)
 
-    result = (
-        backfill_missing_history()
-    )
+    result = backfill_missing_history()
 
     print()
 
