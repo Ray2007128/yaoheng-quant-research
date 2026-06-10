@@ -56,3 +56,5 @@ data/
 
 *.log
 logs/
+# Local backtest reports
+data/backtests/
