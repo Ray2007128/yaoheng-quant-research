@@ -88,6 +88,13 @@
 
             <div
                 class="menu-item"
+                onclick="showView('decision', this)"
+            >
+                决策中心
+            </div>
+
+            <div
+                class="menu-item"
                 onclick="showView('research', this)"
             >
                 历史研究
@@ -1216,6 +1223,206 @@
                     </tbody>
 
                 </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- 决策中心 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-decision"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <div class="decision-header">
+
+                    <div>
+
+                        <h2>
+                            每日研究模拟决策单
+                        </h2>
+
+                        <p id="decisionCenterMessage">
+                            状态：等待加载
+                        </p>
+
+                        <p
+                            id="decisionGeneratedAt"
+                            class="research-note"
+                        >
+                            最近生成时间：--
+                        </p>
+
+                    </div>
+
+                    <button
+                        class="gray"
+                        onclick="loadDecisionCenter()"
+                    >
+                        刷新决策单
+                    </button>
+
+                </div>
+
+                <p
+                    id="decisionCenterSummary"
+                    class="decision-summary"
+                >
+                    正在等待市场状态、行业轮动和个股评分结果。
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>市场状态</p>
+                    <h2 id="decisionMarketRegime">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>风险预算</p>
+                    <h2 id="decisionRiskBudget">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>模拟权益仓位上限</p>
+                    <h2 id="decisionExposurePct">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>重点方向数量</p>
+                    <h2 id="decisionFocusSectorCount">0</h2>
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    重点行业方向
+                </h2>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>方向</th>
+                                <th>ETF</th>
+                                <th>综合分</th>
+                                <th>信号</th>
+                                <th>区间收益</th>
+                                <th>量比</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="decisionSectorTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    提前铺垫与模拟买入候选
+                </h2>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Symbol</th>
+                                <th>动作</th>
+                                <th>总分</th>
+                                <th>内部 Alpha</th>
+                                <th>方向</th>
+                                <th>行业分</th>
+                                <th>建议模拟仓位</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="decisionPositiveTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    降低优先级与减仓观察
+                </h2>
+
+                <p class="research-note">
+                    未建立模拟持仓账本前，“减仓观察”仅表示降低新增仓位优先级，不代表真实卖出指令。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Symbol</th>
+                                <th>动作</th>
+                                <th>总分</th>
+                                <th>内部 Alpha</th>
+                                <th>方向</th>
+                                <th>行业分</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="decisionReduceTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    风险提示
+                </h2>
+
+                <ul
+                    id="decisionRiskWarnings"
+                    class="decision-risk-list"
+                >
+                    <li>
+                        等待加载。
+                    </li>
+                </ul>
 
             </section>
 

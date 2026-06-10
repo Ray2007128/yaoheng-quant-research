@@ -61,3 +61,6 @@ data/backtests/
 
 # Local decision snapshots
 data/decisions/
+
+# Local temporary backups
+*.backup_before_*

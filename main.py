@@ -26,6 +26,7 @@ from alpha_mutator import AlphaMutator
 
 import history_backfill
 import historical_research
+import decision_engine
 import market_data
 import market_signal
 import signal_store
@@ -3979,6 +3980,34 @@ def historical_research_snapshot(
                 limit
         )
     )
+
+
+# ============================================================
+# API：决策中心
+#
+# 汇总市场状态、行业轮动和个股评分。
+# 生成每日研究模拟决策单。
+# 当前仅用于研究模拟，不涉及真实交易。
+# ============================================================
+
+@app.get(
+    "/api/decision-center/snapshot"
+)
+def decision_center_snapshot(
+    window_days: int = 30,
+    limit: int = 100
+):
+    return JSONResponse(
+        decision_engine
+        .build_daily_decision_snapshot(
+            window_days=
+                window_days,
+
+            limit=
+                limit
+        )
+    )
+
 
 # ============================================================
 # API：Railway 与本地实时连接主备切换

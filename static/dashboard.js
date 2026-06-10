@@ -1488,6 +1488,229 @@ async function loadHistoricalResearch() {
 }
 
 
+
+/* ==========================================================
+   加载决策中心
+
+   串联：
+   市场状态 → 行业轮动 → 个股评分 → 每日研究模拟决策单
+   ========================================================== */
+
+function decisionBadgeClass(value) {
+    if (value === "模拟买入候选") return "green";
+    if (value === "提前铺垫") return "blue";
+    if (value === "持有观察") return "purple";
+    if (value === "减仓观察") return "amber";
+    if (value === "暂时回避") return "red";
+    if (value === "重点铺垫") return "green";
+    if (value === "继续观察") return "blue";
+    return "purple";
+}
+
+function decisionStockScore(item) {
+    return item.stock_score ?? item.composite_score ?? 0;
+}
+
+function renderDecisionStockRows(
+    tableId,
+    rows,
+    emptyText,
+    includeWeight
+) {
+    const table = document.getElementById(tableId);
+    if (!table) return;
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="${includeWeight ? 7 : 6}">
+                    ${esc(emptyText)}
+                </td>
+            </tr>
+        `;
+        return;
+    }
+
+    rows.forEach(item => {
+        table.innerHTML += `
+            <tr>
+                <td><strong>${esc(item.symbol || "--")}</strong></td>
+                <td>
+                    <span class="badge ${decisionBadgeClass(item.action)}">
+                        ${esc(item.action || "--")}
+                    </span>
+                </td>
+                <td>${esc(decisionStockScore(item))}</td>
+                <td>${esc(item.alpha_score ?? item.internal_alpha_score ?? "--")}</td>
+                <td>${esc(item.sector_name || item.sector_symbol || "尚未映射")}</td>
+                <td>${esc(item.sector_score ?? "--")}</td>
+                ${
+                    includeWeight
+                        ? `<td>${esc(item.suggested_simulated_weight_pct ?? 0)}%</td>`
+                        : ""
+                }
+            </tr>
+        `;
+    });
+}
+
+async function loadDecisionCenter() {
+    const data = await fetchJsonSingleFlight(
+        "/api/decision-center/snapshot?window_days=30&limit=100",
+        {
+            timeoutMs: 45000
+        }
+    );
+
+    const sectorTable = document.getElementById("decisionSectorTable");
+    const warningsList = document.getElementById("decisionRiskWarnings");
+
+    if (!sectorTable || !warningsList) return;
+
+    sectorTable.innerHTML = "";
+    warningsList.innerHTML = "";
+
+    if (data.ok === false) {
+        setText(
+            "decisionCenterMessage",
+            `状态：读取决策中心失败：${data.message || "--"}`
+        );
+
+        setText(
+            "decisionCenterSummary",
+            `最近错误：${data.detail || data.message || "--"}`
+        );
+
+        sectorTable.innerHTML = `
+            <tr>
+                <td colspan="6">
+                    读取决策中心失败：${esc(data.message || "--")}
+                </td>
+            </tr>
+        `;
+
+        warningsList.innerHTML = `
+            <li>
+                ${esc(data.message || "读取失败")}
+            </li>
+        `;
+
+        return;
+    }
+
+    const market = data.market || {};
+    const focusSectors = asArray(data.focus_sectors);
+    const actions = data.actions || {};
+
+    const buyCandidates = asArray(actions.buy_candidates);
+    const prepareCandidates = asArray(actions.prepare_candidates);
+    const reduceCandidates = asArray(actions.reduce_candidates);
+
+    const positiveRows = [
+        ...buyCandidates,
+        ...prepareCandidates
+    ];
+
+    setText(
+        "decisionCenterMessage",
+        `状态：${data.message || "每日研究模拟决策单已生成"}`
+    );
+
+    setText(
+        "decisionGeneratedAt",
+        `最近生成时间：${data.generated_at || "--"}`
+    );
+
+    setText(
+        "decisionMarketRegime",
+        market.regime || "--"
+    );
+
+    setText(
+        "decisionRiskBudget",
+        market.risk_budget || "--"
+    );
+
+    setText(
+        "decisionExposurePct",
+        `${market.suggested_equity_exposure_pct ?? "--"}%`
+    );
+
+    setText(
+        "decisionFocusSectorCount",
+        focusSectors.length
+    );
+
+    setText(
+        "decisionCenterSummary",
+        asArray(data.summary_lines).join(" ")
+        ||
+        "暂无摘要。"
+    );
+
+    if (!focusSectors.length) {
+        sectorTable.innerHTML = `
+            <tr>
+                <td colspan="6">
+                    当前暂无重点行业方向
+                </td>
+            </tr>
+        `;
+    }
+
+    focusSectors.forEach(item => {
+        sectorTable.innerHTML += `
+            <tr>
+                <td><strong>${esc(item.name || "--")}</strong></td>
+                <td>${esc(item.symbol || "--")}</td>
+                <td>${esc(item.composite_score ?? "--")}</td>
+                <td>
+                    <span class="badge ${decisionBadgeClass(item.signal)}">
+                        ${esc(item.signal || "--")}
+                    </span>
+                </td>
+                <td>${esc(item.period_return_pct ?? "--")}%</td>
+                <td>${esc(item.recent_volume_ratio ?? "--")}</td>
+            </tr>
+        `;
+    });
+
+    renderDecisionStockRows(
+        "decisionPositiveTable",
+        positiveRows,
+        "当前暂无提前铺垫或模拟买入候选",
+        true
+    );
+
+    renderDecisionStockRows(
+        "decisionReduceTable",
+        reduceCandidates,
+        "当前暂无降低优先级标的",
+        false
+    );
+
+    const warnings = asArray(data.risk_warnings);
+
+    if (!warnings.length) {
+        warningsList.innerHTML = `
+            <li>
+                当前暂无额外风险提示。
+            </li>
+        `;
+    }
+
+    warnings.forEach(item => {
+        warningsList.innerHTML += `
+            <li>
+                ${esc(item)}
+            </li>
+        `;
+    });
+}
+
+
 /* ==========================================================
    页面初始化与自动刷新
    ========================================================== */
@@ -1501,7 +1724,8 @@ async function initializeDashboard() {
         loadMutations(),
         loadMarketData(),
         loadSignals(),
-        loadHistoryDashboard()
+        loadHistoryDashboard(),
+        loadDecisionCenter()
     ]);
 }
 
