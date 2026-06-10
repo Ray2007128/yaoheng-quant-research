@@ -43,12 +43,12 @@ DATA_DIR = (
 
 RAW_BARS_DIR = (
     DATA_DIR
-    / "raw_bars"
+    / "research_bars_v2"
 )
 
 STATE_FILE = (
     DATA_DIR
-    / "history_backfill_state.json"
+    / "history_backfill_state_v2.json"
 )
 
 
@@ -178,7 +178,7 @@ TIMEFRAME = "1Min"
 FEED = "iex"
 
 # 复权方式。
-ADJUSTMENT = "raw"
+ADJUSTMENT = "all"
 
 
 # ============================================================

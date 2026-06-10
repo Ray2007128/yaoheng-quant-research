@@ -16,13 +16,15 @@ import market_data
 # ============================================================
 
 BASE_DIR = Path(__file__).resolve().parent
-RAW_BARS_DIR = BASE_DIR / "data" / "raw_bars"
+RAW_BARS_DIR = BASE_DIR / "data" / "research_bars_v2"
 
 SUPPORTED_WINDOWS = (30, 90, 180)
 DEFAULT_WINDOW_DAYS = 90
 DEFAULT_LIMIT = 100
 MAX_LIMIT = 300
 CACHE_TTL_SECONDS = 60
+MIN_RESEARCH_COVERAGE_PCT = 70.0
+MAX_ABS_DAILY_RETURN_PCT = 100.0
 
 # 覆盖进度面板参数
 TARGET_COVERAGE_WINDOW_DAYS = 180
@@ -119,6 +121,46 @@ def average(values):
         else 0.0
     )
 
+def is_research_symbol_allowed(
+    symbol
+):
+    clean_symbol = str(
+        symbol
+        or
+        ""
+    ).strip().upper()
+
+    if not clean_symbol:
+        return False
+
+    # 常见美股特殊证券：
+    # W / WS：warrant 权证
+    # U：unit 单位证券
+    # R：right 权利证券
+    #
+    # 仅过滤长度不少于 5 的代码，
+    # 避免误删普通股票中本身以 W、U、R 结尾的短代码。
+    if (
+        len(
+            clean_symbol
+        )
+        >=
+        5
+
+        and
+
+        clean_symbol.endswith(
+            (
+                "WS",
+                "W",
+                "U",
+                "R"
+            )
+        )
+    ):
+        return False
+
+    return True
 
 def unique_symbols(symbols):
     result = []
@@ -127,7 +169,15 @@ def unique_symbols(symbols):
     for symbol in symbols or []:
         clean = str(symbol).strip().upper()
 
-        if clean and clean not in seen:
+        if (
+            clean
+            and
+            clean not in seen
+            and
+            is_research_symbol_allowed(
+                clean
+            )
+        ):
             result.append(clean)
             seen.add(clean)
 
@@ -848,6 +898,37 @@ def build_symbol_metrics(
         first_close
     )
 
+    daily_returns = (
+        calculate_daily_returns(
+            closes
+        )
+    )
+
+    max_abs_daily_return_pct = round(
+        max(
+            (
+                abs(
+                    value
+                )
+                *
+                100
+
+                for value in daily_returns
+            ),
+
+            default=
+                0.0
+        ),
+
+        2
+    )
+
+    has_abnormal_jump = (
+        max_abs_daily_return_pct
+        >
+        MAX_ABS_DAILY_RETURN_PCT
+    )
+
     sma_20 = calculate_sma(
         closes,
         20
@@ -868,6 +949,65 @@ def build_symbol_metrics(
             7
         )
     )
+
+    coverage_pct = round(
+        min(
+            100.0,
+            len(days)
+            /
+            expected_days
+            *
+            100
+        ),
+        1
+    )
+
+    coverage_enough = (
+        coverage_pct
+        >=
+        MIN_RESEARCH_COVERAGE_PCT
+    )
+
+    rankable = (
+        coverage_enough
+        and
+        not has_abnormal_jump
+    )
+
+    if has_abnormal_jump:
+        quality_status = (
+            "待复核"
+        )
+
+    elif not coverage_enough:
+        quality_status = (
+            "数据不足"
+        )
+
+    else:
+        quality_status = (
+            "可用"
+        )
+
+    if rankable:
+        trend = (
+            classify_trend(
+                period_return_pct,
+                last_close,
+                sma_20,
+                sma_60
+            )
+        )
+
+    elif has_abnormal_jump:
+        trend = (
+            "待复核"
+        )
+
+    else:
+        trend = (
+            "数据不足"
+        )
 
     return {
         "symbol":
@@ -891,21 +1031,21 @@ def build_symbol_metrics(
 
                 for item in days
             ),
-
+              
         "coverage_pct":
-            round(
-                min(
-                    100.0,
-                    len(
-                        days
-                    )
-                    /
-                    expected_days
-                    *
-                    100
-                ),
-                1
-            ),
+            coverage_pct,
+
+        "quality_status":
+            quality_status,
+
+        "rankable":
+            rankable,
+
+        "max_abs_daily_return_pct":
+            max_abs_daily_return_pct,
+
+        "has_abnormal_jump":
+            has_abnormal_jump,
 
         "first_date":
             days[
@@ -1001,12 +1141,7 @@ def build_symbol_metrics(
             ),
 
         "trend":
-            classify_trend(
-                period_return_pct,
-                last_close,
-                sma_20,
-                sma_60
-            ),
+            trend,
     }
 
 
@@ -1035,12 +1170,58 @@ def build_summary(
 
         "total_minute_rows":
             total_minute_rows,
-
+        
+        
         "symbol_count":
             len(
                 rows
             ),
 
+                "usable_count":
+            sum(
+                item.get(
+                    "quality_status"
+                )
+                ==
+                "可用"
+
+                for item in rows
+            ),
+
+        "insufficient_data_count":
+            sum(
+                item.get(
+                    "quality_status"
+                )
+                ==
+                "数据不足"
+
+                for item in rows
+            ),
+
+        "review_required_count":
+            sum(
+                item.get(
+                    "quality_status"
+                )
+                ==
+                "待复核"
+
+                for item in rows
+            ),
+
+        "abnormal_jump_count":
+            sum(
+                bool(
+                    item.get(
+                        "has_abnormal_jump",
+                        False
+                    )
+                )
+
+                for item in rows
+            ),
+        
         "positive_count":
             sum(
                 item[
@@ -1253,12 +1434,23 @@ def get_historical_research_snapshot(
                 )
 
         rows.sort(
-            key=lambda item:
-                abs(
-                    item[
-                        "period_return_pct"
-                    ]
+            key=lambda item: (
+                bool(
+                    item.get(
+                        "rankable",
+                        False
+                    )
                 ),
+
+                abs(
+                    safe_float(
+                        item.get(
+                            "period_return_pct"
+                        )
+                    )
+                )
+            ),
+
             reverse=True
         )
 
