@@ -58,3 +58,6 @@ data/
 logs/
 # Local backtest reports
 data/backtests/
+
+# Local decision snapshots
+data/decisions/
