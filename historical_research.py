@@ -24,6 +24,16 @@ DEFAULT_LIMIT = 100
 MAX_LIMIT = 300
 CACHE_TTL_SECONDS = 60
 MIN_RESEARCH_COVERAGE_PCT = 70.0
+
+# 研究榜单质量门槛。
+# 这些门槛不会删除数据，只会阻止异常标的进入正式排名。
+MIN_RESEARCH_PRICE = 1.0
+
+MIN_RESEARCH_AVERAGE_DAILY_VOLUME = 100000
+
+MAX_RESEARCH_ABS_PERIOD_RETURN_PCT = 80.0
+
+MAX_RESEARCH_DRAWDOWN_PCT = 80.0
 MAX_ABS_DAILY_RETURN_PCT = 100.0
 
 # 覆盖进度面板参数
@@ -962,19 +972,81 @@ def build_symbol_metrics(
         1
     )
 
+    period_low = (
+        min(
+            lows
+        )
+        if lows
+        else 0.0
+    )
+
+    average_daily_volume = (
+        average(
+            volumes
+        )
+    )
+
+    max_drawdown_pct = (
+        calculate_max_drawdown_pct(
+            closes
+        )
+    )
+
     coverage_enough = (
         coverage_pct
         >=
         MIN_RESEARCH_COVERAGE_PCT
     )
 
+    price_enough = (
+        period_low
+        >=
+        MIN_RESEARCH_PRICE
+    )
+
+    volume_enough = (
+        average_daily_volume
+        >=
+        MIN_RESEARCH_AVERAGE_DAILY_VOLUME
+    )
+
+    period_return_reasonable = (
+        abs(
+            period_return_pct
+        )
+        <=
+        MAX_RESEARCH_ABS_PERIOD_RETURN_PCT
+    )
+
+    drawdown_reasonable = (
+        max_drawdown_pct
+        <=
+        MAX_RESEARCH_DRAWDOWN_PCT
+    )
+
+    research_quality_enough = (
+        price_enough
+        and
+        volume_enough
+        and
+        period_return_reasonable
+        and
+        drawdown_reasonable
+    )
+
     rankable = (
         coverage_enough
         and
         not has_abnormal_jump
+        and
+        research_quality_enough
     )
 
-    if has_abnormal_jump:
+    if (
+        has_abnormal_jump
+        or
+        not research_quality_enough
+    ):
         quality_status = (
             "待复核"
         )
@@ -999,7 +1071,11 @@ def build_symbol_metrics(
             )
         )
 
-    elif has_abnormal_jump:
+    elif (
+        has_abnormal_jump
+        or
+        not research_quality_enough
+    ):
         trend = (
             "待复核"
         )
