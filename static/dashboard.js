@@ -68,6 +68,7 @@ function showView(name, element) {
     if (element) element.classList.add("active");
 
     if (name === "history") loadHistoryDashboard();
+    if (name === "realtime-decision") loadRealtimeDecisions();
     if (name === "research") loadHistoricalResearch();
     if (name === "library") loadAlphas();
     if (name === "scanner") loadCandidates();
@@ -555,7 +556,8 @@ async function refreshMarketData() {
             loadMarketData(),
             loadSignals(),
             loadSystemStatus(),
-            loadHistoryDashboard()
+            loadHistoryDashboard(),
+            loadRealtimeDecisions()
         ]);
 
         return data;
@@ -568,7 +570,14 @@ async function refreshMarketData() {
 
 async function startSignalEngine() {
     const data = await postAndAlert("/api/signals/start");
-    if (data.ok) await Promise.all([loadSignals(), loadHistoryDashboard()]);
+
+    if (data.ok) {
+        await Promise.all([
+            loadSignals(),
+            loadHistoryDashboard(),
+            loadRealtimeDecisions()
+        ]);
+    }
 }
 
 async function stopSignalEngine() {
@@ -588,7 +597,49 @@ async function refreshSignals() {
         await Promise.all([
             loadSignals(),
             loadSystemStatus(),
-            loadHistoryDashboard()
+            loadHistoryDashboard(),
+            loadRealtimeDecisions()
+        ]);
+
+        return data;
+    });
+}
+
+/* ==========================================================
+   按钮操作：盘中实时决策叠加层
+   ========================================================== */
+
+async function startRealtimeDecisionOverlay() {
+    const data = await postAndAlert("/api/realtime-decisions/start");
+
+    if (data.ok) {
+        await loadRealtimeDecisions();
+    }
+}
+
+async function stopRealtimeDecisionOverlay() {
+    const data = await postAndAlert("/api/realtime-decisions/stop");
+
+    if (data.ok) {
+        await loadRealtimeDecisions();
+    }
+}
+
+async function refreshRealtimeDecisionsNow() {
+    await runAdminAction("/api/realtime-decisions/refresh-now", async () => {
+        const data = await fetchAdminJson(
+            "/api/realtime-decisions/refresh-now",
+            {
+                method: "POST",
+                timeoutMs: 30000
+            }
+        );
+
+        alert(data.message || "盘中决策刷新请求已完成");
+
+        await Promise.all([
+            loadRealtimeDecisions(),
+            loadSystemStatus()
         ]);
 
         return data;
@@ -1712,6 +1763,296 @@ async function loadDecisionCenter() {
 
 
 /* ==========================================================
+   加载盘中实时决策叠加层
+
+   串联：
+   日级研究模拟决策单 → 实时市场信号 → 动态模拟仓位调整
+   ========================================================== */
+
+function realtimeDecisionBadgeClass(value) {
+    const text = String(value || "");
+
+    if (text.includes("盘中增强")) return "green";
+    if (text.includes("盘中降级")) return "red";
+    if (text.includes("等待实时行情刷新")) return "amber";
+
+    return "blue";
+}
+
+function realtimeDecisionWeightText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return `${(number * 100).toFixed(2)}%`;
+}
+
+function realtimeDecisionAdjustmentText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    const prefix = number > 0 ? "+" : "";
+
+    return `${prefix}${(number * 100).toFixed(2)}%`;
+}
+
+function realtimeDecisionAgeText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return `${number.toFixed(1)} 秒`;
+}
+
+async function loadRealtimeDecisions() {
+    const [latestData, statusData] = await Promise.all([
+        fetchJsonSingleFlight(
+            "/api/realtime-decisions/latest",
+            {
+                timeoutMs: 30000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/realtime-decisions/status",
+            {
+                timeoutMs: 30000
+            }
+        )
+    ]);
+
+    const table = document.getElementById("realtimeDecisionTable");
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    const status = statusData.status || {};
+    const summary = latestData.summary || {};
+    const rows = asArray(latestData.items);
+
+    const latestFailed = latestData.ok === false;
+    const statusFailed = statusData.ok === false;
+
+    setText(
+        "realtimeDecisionRunning",
+        booleanStateLabel(
+            status.running,
+            "运行中",
+            "已暂停"
+        )
+    );
+
+    setText(
+        "realtimeDecisionSymbolCount",
+        summary.symbol_count ?? status.latest_symbol_count ?? 0
+    );
+
+    setText(
+        "realtimeDecisionEnhancedCount",
+        summary.enhanced_count ?? 0
+    );
+
+    setText(
+        "realtimeDecisionDowngradedCount",
+        summary.downgraded_count ?? 0
+    );
+
+    setText(
+        "realtimeDecisionStaleCount",
+        summary.stale_count ?? 0
+    );
+
+    setText(
+        "realtimeDecisionWeightTotal",
+        realtimeDecisionWeightText(
+            summary.adjusted_simulated_weight_total ?? 0
+        )
+    );
+
+    setText(
+        "realtimeDecisionRunCount",
+        status.run_count ?? 0
+    );
+
+    setText(
+        "realtimeDecisionDuration",
+        status.last_duration_ms === null
+        || status.last_duration_ms === undefined
+            ? "--"
+            : `${status.last_duration_ms} ms`
+    );
+
+    setText(
+        "realtimeDecisionGeneratedAt",
+        `最近生成时间：${friendlyTime(
+            latestData.generated_at,
+            "尚未生成"
+        )}`
+    );
+
+    setText(
+        "realtimeDecisionMessage",
+        `状态：${
+            latestFailed
+                ? `读取失败：${latestData.message || "--"}`
+                : (
+                    status.running === true
+                        ? "盘中实时决策叠加层运行中"
+                        : "盘中实时决策叠加层已暂停"
+                )
+        }`
+    );
+
+    setText(
+        "realtimeDecisionStatusDetail",
+        `状态：版本 ${latestData.module_version || status.module_version || "--"}`
+        + ` ｜ 信号来源 ${latestData.sources?.market_signal?.mode || "--"}`
+        + ` ｜ 最近成功 ${friendlyTime(status.last_success_at, "尚未成功执行")}`
+    );
+
+    setText(
+        "realtimeDecisionError",
+        `最近错误：${friendlyError(
+            status.last_error,
+            latestFailed ? latestData.detail || latestData.message : null,
+            statusFailed ? statusData.detail || statusData.message : null
+        )}`
+    );
+
+    if (latestFailed) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="13">
+                    读取盘中决策失败：${esc(latestData.message || "--")}
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    if (rows.length === 0) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="13">
+                    暂无盘中决策。等待日级决策单和实时市场信号初始化。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.forEach(item => {
+        const changeValue = Number(item.change_pct ?? 0);
+        const changeClass = changeValue >= 0
+            ? "green-text"
+            : "red-text";
+
+        const adjustmentValue = Number(
+            item.position_adjustment_pct ?? 0
+        );
+
+        const adjustmentClass = adjustmentValue > 0
+            ? "green-text"
+            : (
+                adjustmentValue < 0
+                    ? "red-text"
+                    : ""
+            );
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>
+                        ${esc(item.symbol || "--")}
+                    </strong>
+                </td>
+
+                <td>
+                    <span class="badge ${decisionBadgeClass(item.daily_action)}">
+                        ${esc(item.daily_action || "--")}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${realtimeDecisionBadgeClass(item.realtime_action)}">
+                        ${esc(item.realtime_action || "--")}
+                    </span>
+                </td>
+
+                <td>${esc(item.daily_score ?? "--")}</td>
+
+                <td>${esc(item.realtime_signal_score ?? "--")}</td>
+
+                <td>
+                    <strong>
+                        ${esc(item.blended_score ?? "--")}
+                    </strong>
+                </td>
+
+                <td>
+                    ${esc(
+                        realtimeDecisionWeightText(
+                            item.base_simulated_weight
+                        )
+                    )}
+                </td>
+
+                <td class="${adjustmentClass}">
+                    ${esc(
+                        realtimeDecisionAdjustmentText(
+                            item.position_adjustment_pct
+                        )
+                    )}
+                </td>
+
+                <td>
+                    <strong>
+                        ${esc(
+                            realtimeDecisionWeightText(
+                                item.adjusted_simulated_weight
+                            )
+                        )}
+                    </strong>
+                </td>
+
+                <td>${esc(item.price ?? "--")}</td>
+
+                <td class="${changeClass}">
+                    ${esc(item.change_pct ?? "--")}%
+                </td>
+
+                <td>
+                    <span class="badge ${riskBadgeClass(item.risk_label)}">
+                        ${esc(item.risk_label || "--")}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(
+                        realtimeDecisionAgeText(
+                            item.data_age_seconds
+                        )
+                    )}
+                </td>
+            </tr>
+        `;
+    });
+}
+
+
+/* ==========================================================
    页面初始化与自动刷新
    ========================================================== */
 
@@ -1725,7 +2066,8 @@ async function initializeDashboard() {
         loadMarketData(),
         loadSignals(),
         loadHistoryDashboard(),
-        loadDecisionCenter()
+        loadDecisionCenter(),
+        loadRealtimeDecisions()
     ]);
 }
 
@@ -1748,6 +2090,7 @@ window.addEventListener("DOMContentLoaded", () => {
     scheduleSafeInterval(loadSystemStatus, 5000);
     scheduleSafeInterval(loadMarketData, 5000);
     scheduleSafeInterval(loadSignals, 15000);
+    scheduleSafeInterval(loadRealtimeDecisions, 15000);
     scheduleSafeInterval(loadCandidates, 15000);
     scheduleSafeInterval(loadMutations, 15000);
     scheduleSafeInterval(loadHistoryBackfillStatus, 15000);

@@ -95,6 +95,13 @@
 
             <div
                 class="menu-item"
+                onclick="showView('realtime-decision', this)"
+            >
+                盘中决策
+            </div>
+
+            <div
+                class="menu-item"
                 onclick="showView('research', this)"
             >
                 历史研究
@@ -1423,6 +1430,194 @@
                         等待加载。
                     </li>
                 </ul>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- 盘中决策 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-realtime-decision"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <div class="decision-header">
+
+                    <div>
+
+                        <h2>
+                            盘中实时决策叠加层
+                        </h2>
+
+                        <p id="realtimeDecisionMessage">
+                            状态：等待加载
+                        </p>
+
+                        <p
+                            id="realtimeDecisionGeneratedAt"
+                            class="research-note"
+                        >
+                            最近生成时间：--
+                        </p>
+
+                    </div>
+
+                    <button
+                        class="gray"
+                        onclick="loadRealtimeDecisions()"
+                    >
+                        刷新盘中决策
+                    </button>
+
+                </div>
+
+                <p class="research-note">
+                    盘中决策仅用于研究模拟。系统将每日研究判断与实时市场信号叠加，不执行真实交易。
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>叠加层状态</p>
+                    <h2
+                        id="realtimeDecisionRunning"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+                </div>
+
+                <div class="card">
+                    <p>覆盖股票数</p>
+                    <h2 id="realtimeDecisionSymbolCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>盘中增强</p>
+                    <h2 id="realtimeDecisionEnhancedCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>盘中降级</p>
+                    <h2 id="realtimeDecisionDowngradedCount">0</h2>
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>过期行情</p>
+                    <h2 id="realtimeDecisionStaleCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>模拟仓位总计</p>
+                    <h2 id="realtimeDecisionWeightTotal">0%</h2>
+                </div>
+
+                <div class="card">
+                    <p>累计刷新次数</p>
+                    <h2 id="realtimeDecisionRunCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>最近刷新耗时</p>
+                    <h2
+                        id="realtimeDecisionDuration"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    盘中决策控制
+                </h2>
+
+                <p id="realtimeDecisionStatusDetail">
+                    状态：--
+                </p>
+
+                <p id="realtimeDecisionError">
+                    最近错误：暂无异常
+                </p>
+
+                <button
+                    class="green"
+                    onclick="startRealtimeDecisionOverlay()"
+                >
+                    启动盘中叠加层
+                </button>
+
+                <button
+                    class="red"
+                    onclick="stopRealtimeDecisionOverlay()"
+                >
+                    暂停盘中叠加层
+                </button>
+
+                <button
+                    class="gray"
+                    onclick="refreshRealtimeDecisionsNow()"
+                >
+                    立即刷新盘中决策
+                </button>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    盘中决策列表
+                </h2>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Symbol</th>
+                                <th>日级动作</th>
+                                <th>盘中判断</th>
+                                <th>日级评分</th>
+                                <th>实时信号分</th>
+                                <th>叠加评分</th>
+                                <th>基础模拟仓位</th>
+                                <th>盘中调整比例</th>
+                                <th>调整后模拟仓位</th>
+                                <th>最新价</th>
+                                <th>涨跌幅</th>
+                                <th>风险</th>
+                                <th>行情年龄</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="realtimeDecisionTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
 
             </section>
 
