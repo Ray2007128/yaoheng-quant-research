@@ -12,8 +12,9 @@
 # 2. 检查是否存在修改
 # 3. 检查是否错误追踪 .env
 # 4. 扫描源码中的疑似明文凭证
-# 5. 展示待提交文件
-# 6. 二次确认后 git add / commit / push
+# 5. 自动排除本地备份和临时文件
+# 6. 展示待提交文件
+# 7. 二次确认后 git add / commit / push
 #
 # 注意：
 # - 本脚本只负责上传 GitHub。
@@ -89,6 +90,11 @@ fi
 #
 # 只提示文件、行号和字段名称。
 # 不会在终端中回显疑似密码内容。
+#
+# SAFE_KEY_NAMES：
+# - 只允许明确列出的安全标识符跳过扫描。
+# - ADMIN_TOKEN_STORAGE_KEY 只是浏览器 sessionStorage 的键名，
+#   不是实际管理 Token。
 # ------------------------------------------------------------
 
 echo "正在扫描源码中的疑似明文凭证……"
@@ -140,6 +146,10 @@ SAFE_MARKERS = {
     "在这里填写你的 Brain 密码",
     "在这里填写你的 API Key ID",
     "在这里填写你的 Secret Key"
+}
+
+SAFE_KEY_NAMES = {
+    "ADMIN_TOKEN_STORAGE_KEY"
 }
 
 PATTERN = re.compile(
@@ -216,6 +226,22 @@ for path in ROOT.rglob("*"):
         for match in PATTERN.finditer(
             line
         ):
+            key = (
+                match
+                .group(
+                    "key"
+                )
+                .strip()
+            )
+
+            normalized_key = (
+                key
+                .upper()
+            )
+
+            if normalized_key in SAFE_KEY_NAMES:
+                continue
+
             value = (
                 match
                 .group(
@@ -254,9 +280,7 @@ for path in ROOT.rglob("*"):
                         path
                     ),
                     line_number,
-                    match.group(
-                        "key"
-                    )
+                    key
                 )
             )
 
@@ -327,12 +351,20 @@ fi
 
 # ------------------------------------------------------------
 # 加入暂存区
+#
+# 排除本地补丁备份和临时文件，避免误上传。
 # ------------------------------------------------------------
 
 echo
-echo "正在执行 git add ."
+echo "正在执行 git add，并排除本地备份和临时文件"
 
-git add .
+git add -A -- . \
+    ':!*.backup_before_*' \
+    ':!**/*.backup_before_*' \
+    ':!*.bak' \
+    ':!**/*.bak' \
+    ':!*.tmp' \
+    ':!**/*.tmp'
 
 
 # ------------------------------------------------------------
@@ -347,6 +379,27 @@ git diff --cached --name-status
 
 echo "------------------------------------------------------------"
 echo
+
+
+# ------------------------------------------------------------
+# 检查暂存区是否意外包含本地备份或临时文件
+# ------------------------------------------------------------
+
+STAGED_LOCAL_ONLY_FILES="$(
+    git diff --cached --name-only \
+    | grep -E '(^|/).*(\.backup_before_|\.bak$|\.tmp$)' \
+    || true
+)"
+
+if [ -n "$STAGED_LOCAL_ONLY_FILES" ]; then
+    echo "错误：暂存区中发现本地备份或临时文件："
+    echo
+    echo "$STAGED_LOCAL_ONLY_FILES"
+    echo
+    echo "请先运行 git reset，再检查文件状态。"
+    echo "不要继续上传。"
+    exit 1
+fi
 
 
 # ------------------------------------------------------------

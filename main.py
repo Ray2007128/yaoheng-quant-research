@@ -29,6 +29,7 @@ import historical_research
 import decision_engine
 import market_data
 import market_signal
+import realtime_decision_overlay
 import signal_store
 import universe_manager
 
@@ -168,6 +169,8 @@ HISTORY_BACKFILL_INTERVAL_SECONDS = (
     * 60
     * 60
 )
+
+REALTIME_OVERLAY_REFRESH_SECONDS = 15
 
 MAX_DISPATCH_RESULTS = 50
 
@@ -2890,6 +2893,111 @@ def start_initial_history_backfill():
 
 
 # ============================================================
+# 盘中实时决策叠加层
+#
+# 将日级研究模拟决策单与盘中市场信号合并。
+# 只用于研究模拟，不执行真实交易。
+# ============================================================
+
+def start_realtime_overlay_engine():
+    try:
+        return (
+            realtime_decision_overlay
+            .start_realtime_overlay_worker(
+                refresh_seconds=
+                    REALTIME_OVERLAY_REFRESH_SECONDS,
+
+                persist_history=
+                    True
+            )
+        )
+
+    except Exception as exc:
+        print(
+            ">>> 盘中实时决策叠加层启动异常：",
+            repr(
+                exc
+            )
+        )
+
+        return {
+            "ok":
+                False,
+
+            "message":
+                "盘中实时决策叠加层启动异常",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+def stop_realtime_overlay_engine():
+    try:
+        return (
+            realtime_decision_overlay
+            .stop_realtime_overlay_worker()
+        )
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "盘中实时决策叠加层暂停异常",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+def refresh_realtime_overlay_once():
+    try:
+        return (
+            realtime_decision_overlay
+            .run_once()
+        )
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "盘中实时决策叠加层刷新失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+def get_realtime_overlay_status():
+    try:
+        return (
+            realtime_decision_overlay
+            .get_realtime_overlay_status()
+        )
+
+    except Exception as exc:
+        return {
+            "running":
+                False,
+
+            "last_error":
+                repr(
+                    exc
+                )
+        }
+
+
+# ============================================================
 # Scheduler
 # ============================================================
 
@@ -3061,6 +3169,8 @@ def start_system_components():
 
     start_signal_store_engine()
 
+    start_realtime_overlay_engine()
+
     start_initial_history_backfill()
 
     print(
@@ -3069,6 +3179,10 @@ def start_system_components():
 
     print(
         ">>> 历史分钟线补漏将在后台自动执行"
+    )
+
+    print(
+        ">>> 盘中实时决策叠加层已启动"
     )
 
     print(
@@ -3109,6 +3223,13 @@ def start_system_components():
 )
 def app_startup():
     start_system_components()
+
+
+@app.on_event(
+    "shutdown"
+)
+def app_shutdown():
+    stop_realtime_overlay_engine()
 
 
 # ============================================================
@@ -3251,6 +3372,9 @@ def system_status():
         "realtime_control":
             public_realtime_control_status(),
 
+        "realtime_decision_overlay":
+            get_realtime_overlay_status(),
+
         "stats":
             runtime_stats
     })
@@ -3311,6 +3435,8 @@ def universe_refresh(
         market_signal.refresh_signals()
 
         save_signal_store_snapshot()
+
+        refresh_realtime_overlay_once()
 
         return JSONResponse({
             "ok":
@@ -3463,6 +3589,8 @@ def refresh_market(
         market_signal.refresh_signals()
 
         save_signal_store_snapshot()
+
+        refresh_realtime_overlay_once()
 
         return JSONResponse({
             "ok":
@@ -3642,6 +3770,10 @@ def refresh_signal_snapshot(
             save_signal_store_snapshot()
         )
 
+        overlay_result = (
+            refresh_realtime_overlay_once()
+        )
+
         return JSONResponse({
             "ok":
                 True,
@@ -3662,7 +3794,10 @@ def refresh_signal_snapshot(
                 ),
 
             "store":
-                store_result
+                store_result,
+
+            "realtime_decision_overlay":
+                overlay_result
         })
 
     except Exception as exc:
@@ -3704,6 +3839,10 @@ def start_signal_engine(
         start_signal_store_engine()
     )
 
+    overlay_result = (
+        start_realtime_overlay_engine()
+    )
+
     return JSONResponse({
         "ok":
             signal_result.get(
@@ -3721,7 +3860,10 @@ def start_signal_engine(
             signal_result,
 
         "store":
-            store_result
+            store_result,
+
+        "realtime_decision_overlay":
+            overlay_result
     })
 
 
@@ -4006,6 +4148,95 @@ def decision_center_snapshot(
             limit=
                 limit
         )
+    )
+
+
+# ============================================================
+# API：盘中实时决策叠加层
+#
+# 只用于研究模拟，不执行真实交易。
+# ============================================================
+
+@app.get(
+    "/api/realtime-decisions/latest"
+)
+def realtime_decisions_latest():
+    return JSONResponse(
+        realtime_decision_overlay
+        .get_latest_overlay()
+    )
+
+
+@app.get(
+    "/api/realtime-decisions/status"
+)
+def realtime_decisions_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "status":
+            get_realtime_overlay_status()
+    })
+
+
+@app.post(
+    "/api/realtime-decisions/refresh-now"
+)
+def realtime_decisions_refresh_now(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    return JSONResponse(
+        refresh_realtime_overlay_once()
+    )
+
+
+@app.post(
+    "/api/realtime-decisions/start"
+)
+def realtime_decisions_start(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    return JSONResponse(
+        start_realtime_overlay_engine()
+    )
+
+
+@app.post(
+    "/api/realtime-decisions/stop"
+)
+def realtime_decisions_stop(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    return JSONResponse(
+        stop_realtime_overlay_engine()
     )
 
 
