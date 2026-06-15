@@ -144,6 +144,13 @@
 
             <div
                 class="menu-item"
+                onclick="showView('portfolio', this)"
+            >
+                模拟持仓
+            </div>
+
+            <div
+                class="menu-item"
                 onclick="showView('engine', this)"
             >
                 模拟引擎
@@ -2225,6 +2232,210 @@
                     </tbody>
 
                 </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- 模拟持仓账本 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-portfolio"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <div class="decision-header">
+
+                    <div>
+                        <h2>模拟持仓账本</h2>
+
+                        <p id="simulatedPortfolioMessage">
+                            状态：等待加载
+                        </p>
+
+                        <p
+                            id="simulatedPortfolioUpdatedAt"
+                            class="research-note"
+                        >
+                            最近刷新时间：--
+                        </p>
+                    </div>
+
+                    <div>
+                        <button
+                            id="simulatedPortfolioRefreshButton"
+                            class="gray"
+                            disabled
+                        >
+                            立即刷新模拟持仓
+                        </button>
+
+                        <button
+                            id="simulatedPortfolioStartButton"
+                            class="green"
+                            disabled
+                        >
+                            启动模拟持仓账本
+                        </button>
+
+                        <button
+                            id="simulatedPortfolioStopButton"
+                            class="red"
+                            disabled
+                        >
+                            暂停模拟持仓账本
+                        </button>
+
+                        <button
+                            id="simulatedPortfolioResetButton"
+                            class="purple"
+                            disabled
+                        >
+                            重置模拟账本
+                        </button>
+                    </div>
+
+                </div>
+
+                <p class="research-note">
+                    当前页面仅展示研究模拟结果，不执行真实交易。控制按钮将在前端逻辑接入后启用。
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>组合总权益</p>
+                    <h2 id="simulatedPortfolioTotalEquity">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>现金</p>
+                    <h2 id="simulatedPortfolioCash">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>持仓市值</p>
+                    <h2 id="simulatedPortfolioInvestedValue">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>总仓位占比</p>
+                    <h2 id="simulatedPortfolioExposure">--</h2>
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>累计收益率</p>
+                    <h2 id="simulatedPortfolioReturn">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>最大回撤</p>
+                    <h2 id="simulatedPortfolioDrawdown">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>持仓数量</p>
+                    <h2 id="simulatedPortfolioPositionCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>累计模拟成交</p>
+                    <h2 id="simulatedPortfolioTradeCount">0</h2>
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>模拟持仓运行状态</h2>
+
+                <p id="simulatedPortfolioWorkerState">
+                    后台状态：--
+                </p>
+
+                <p id="simulatedPortfolioFrozenState">
+                    冻结状态：--
+                </p>
+
+                <p id="simulatedPortfolioOverlayAge">
+                    盘中决策年龄：--
+                </p>
+
+                <p id="simulatedPortfolioLastError">
+                    最近错误：暂无异常
+                </p>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>当前模拟持仓</h2>
+
+                <div class="table-wrap">
+
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Symbol</th>
+                                <th>数量</th>
+                                <th>平均成本</th>
+                                <th>最新价</th>
+                                <th>持仓市值</th>
+                                <th>实际仓位</th>
+                                <th>目标仓位</th>
+                                <th>浮动盈亏</th>
+                                <th>最近动作</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="simulatedPortfolioPositionTable">
+                        </tbody>
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>最近模拟调仓</h2>
+
+                <div class="table-wrap">
+
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Symbol</th>
+                                <th>方向</th>
+                                <th>数量</th>
+                                <th>模拟成交价</th>
+                                <th>模拟成交金额</th>
+                                <th>目标仓位</th>
+                                <th>是否真实下单</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="simulatedPortfolioTradeTable">
+                        </tbody>
+                    </table>
+
+                </div>
 
             </section>
 

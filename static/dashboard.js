@@ -69,6 +69,7 @@ function showView(name, element) {
 
     if (name === "history") loadHistoryDashboard();
     if (name === "realtime-decision") loadRealtimeDecisions();
+    if (name === "portfolio") loadSimulatedPortfolio();
     if (name === "research") loadHistoricalResearch();
     if (name === "library") loadAlphas();
     if (name === "scanner") loadCandidates();
@@ -643,6 +644,104 @@ async function refreshRealtimeDecisionsNow() {
         ]);
 
         return data;
+    });
+}
+
+/* ==========================================================
+   按钮操作：模拟持仓账本
+   ========================================================== */
+
+async function refreshSimulatedPortfolioNow() {
+    await runAdminAction("/api/simulated-portfolio/refresh-now", async () => {
+        const data = await fetchAdminJson(
+            "/api/simulated-portfolio/refresh-now",
+            {
+                method: "POST",
+                timeoutMs: 30000
+            }
+        );
+
+        alert(data.message || "模拟持仓刷新请求已完成");
+
+        await Promise.all([
+            loadSimulatedPortfolio(),
+            loadSystemStatus()
+        ]);
+
+        return data;
+    });
+}
+
+async function startSimulatedPortfolio() {
+    const data = await postAndAlert("/api/simulated-portfolio/start");
+
+    if (data.ok) {
+        await loadSimulatedPortfolio();
+    }
+}
+
+async function stopSimulatedPortfolio() {
+    const data = await postAndAlert("/api/simulated-portfolio/stop");
+
+    if (data.ok) {
+        await loadSimulatedPortfolio();
+    }
+}
+
+async function resetSimulatedPortfolio() {
+    const confirmed = window.confirm(
+        "确认重置模拟持仓账本吗？\n\n"
+        + "该操作会清空现有模拟持仓、累计收益和模拟成交记录，"
+        + "不会执行任何真实交易。"
+    );
+
+    if (!confirmed) {
+        return;
+    }
+
+    await runAdminAction("/api/simulated-portfolio/reset", async () => {
+        const data = await fetchAdminJson(
+            "/api/simulated-portfolio/reset",
+            {
+                method: "POST",
+                timeoutMs: 30000
+            }
+        );
+
+        alert(data.message || "模拟持仓账本重置请求已完成");
+
+        await Promise.all([
+            loadSimulatedPortfolio(),
+            loadSystemStatus()
+        ]);
+
+        return data;
+    });
+}
+
+function bindSimulatedPortfolioButtons() {
+    const bindings = [
+        ["simulatedPortfolioRefreshButton", refreshSimulatedPortfolioNow],
+        ["simulatedPortfolioStartButton", startSimulatedPortfolio],
+        ["simulatedPortfolioStopButton", stopSimulatedPortfolio],
+        ["simulatedPortfolioResetButton", resetSimulatedPortfolio]
+    ];
+
+    bindings.forEach(([id, handler]) => {
+        const button = document.getElementById(id);
+
+        if (!button) {
+            return;
+        }
+
+        button.disabled = false;
+
+        if (button.dataset.simulatedPortfolioBound === "true") {
+            return;
+        }
+
+        button.addEventListener("click", handler);
+        button.dataset.simulatedPortfolioBound = "true";
     });
 }
 
@@ -2053,6 +2152,394 @@ async function loadRealtimeDecisions() {
 
 
 /* ==========================================================
+   加载模拟持仓账本
+
+   只展示研究模拟结果。
+   后端明确禁止真实交易。
+   ========================================================== */
+
+function simulatedPortfolioMoneyText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return number.toLocaleString("zh-CN", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+    });
+}
+
+function simulatedPortfolioRatioText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return `${(number * 100).toFixed(2)}%`;
+}
+
+function simulatedPortfolioReportedPercentText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return `${number.toFixed(2)}%`;
+}
+
+function simulatedPortfolioAgeText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return `${number.toFixed(1)} 秒`;
+}
+
+function simulatedPortfolioPositionRows(portfolio) {
+    const positions = portfolio?.positions;
+
+    if (Array.isArray(positions)) {
+        return positions;
+    }
+
+    if (
+        positions
+        &&
+        typeof positions === "object"
+    ) {
+        return Object.entries(positions).map(([symbol, item]) => ({
+            symbol,
+            ...(item || {})
+        }));
+    }
+
+    return [];
+}
+
+function simulatedPortfolioTradeRows(rebalance) {
+    return asArray(rebalance?.trades);
+}
+
+function simulatedPortfolioSideText(value) {
+    const side = String(value || "").toUpperCase();
+
+    if (side === "BUY") {
+        return "模拟买入";
+    }
+
+    if (side === "SELL") {
+        return "模拟卖出";
+    }
+
+    return value || "--";
+}
+
+function simulatedPortfolioSideBadgeClass(value) {
+    const side = String(value || "").toUpperCase();
+
+    if (side === "BUY") {
+        return "green";
+    }
+
+    if (side === "SELL") {
+        return "red";
+    }
+
+    return "blue";
+}
+
+async function loadSimulatedPortfolio() {
+    const [
+        statusData,
+        currentData,
+        rebalanceData
+    ] = await Promise.all([
+        fetchJsonSingleFlight(
+            "/api/simulated-portfolio/status",
+            {
+                timeoutMs: 30000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/simulated-portfolio/current",
+            {
+                timeoutMs: 30000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/simulated-portfolio/latest-rebalance",
+            {
+                timeoutMs: 30000
+            }
+        )
+    ]);
+
+    const positionTable = document.getElementById(
+        "simulatedPortfolioPositionTable"
+    );
+
+    const tradeTable = document.getElementById(
+        "simulatedPortfolioTradeTable"
+    );
+
+    if (
+        !positionTable
+        ||
+        !tradeTable
+    ) {
+        return;
+    }
+
+    const status = statusData.status || {};
+    const portfolio = currentData.portfolio || {};
+    const rebalance = rebalanceData.rebalance || {};
+
+    const statusFailed = statusData.ok === false;
+    const currentFailed = currentData.ok === false;
+    const rebalanceFailed = rebalanceData.ok === false;
+
+    const frozen = (
+        portfolio.frozen_due_to_stale_overlay === true
+        ||
+        status.frozen_due_to_stale_overlay === true
+        ||
+        rebalance.frozen_due_to_stale_overlay === true
+    );
+
+    const freezeReason = (
+        portfolio.last_freeze_reason
+        ||
+        status.last_freeze_reason
+        ||
+        rebalance.freeze_reason
+        ||
+        "盘中决策文件已过期，模拟调仓已暂停"
+    );
+
+    setText(
+        "simulatedPortfolioTotalEquity",
+        simulatedPortfolioMoneyText(
+            portfolio.total_equity
+        )
+    );
+
+    setText(
+        "simulatedPortfolioCash",
+        simulatedPortfolioMoneyText(
+            portfolio.cash
+        )
+    );
+
+    setText(
+        "simulatedPortfolioInvestedValue",
+        simulatedPortfolioMoneyText(
+            portfolio.invested_value
+        )
+    );
+
+    setText(
+        "simulatedPortfolioExposure",
+        simulatedPortfolioRatioText(
+            portfolio.gross_exposure_pct
+        )
+    );
+
+    setText(
+        "simulatedPortfolioReturn",
+        simulatedPortfolioReportedPercentText(
+            portfolio.cumulative_return_pct
+        )
+    );
+
+    setText(
+        "simulatedPortfolioDrawdown",
+        simulatedPortfolioReportedPercentText(
+            portfolio.max_drawdown_pct
+        )
+    );
+
+    setText(
+        "simulatedPortfolioPositionCount",
+        portfolio.position_count ?? 0
+    );
+
+    setText(
+        "simulatedPortfolioTradeCount",
+        portfolio.trade_count ?? 0
+    );
+
+    setText(
+        "simulatedPortfolioUpdatedAt",
+        `最近刷新时间：${friendlyTime(
+            portfolio.updated_at || status.last_success_at,
+            "尚未刷新"
+        )}`
+    );
+
+    setText(
+        "simulatedPortfolioWorkerState",
+        `后台状态：${booleanStateLabel(
+            status.running,
+            "运行中",
+            "已暂停"
+        )}`
+    );
+
+    setText(
+        "simulatedPortfolioFrozenState",
+        `冻结状态：${
+            frozen
+                ? `已冻结｜${freezeReason}`
+                : "正常，可根据新鲜盘中决策执行模拟调仓"
+        }`
+    );
+
+    setText(
+        "simulatedPortfolioOverlayAge",
+        `盘中决策年龄：${simulatedPortfolioAgeText(
+            portfolio.overlay_age_seconds
+            ??
+            status.last_overlay_age_seconds
+            ??
+            rebalance.overlay?.age_seconds
+        )}`
+    );
+
+    setText(
+        "simulatedPortfolioMessage",
+        `状态：${
+            currentFailed
+                ? `读取失败：${currentData.message || "--"}`
+                : (
+                    portfolio.last_message
+                    ||
+                    "模拟持仓账本等待首次刷新"
+                )
+        }`
+    );
+
+    setText(
+        "simulatedPortfolioLastError",
+        `最近错误：${friendlyError(
+            status.last_error,
+            statusFailed ? statusData.detail || statusData.message : null,
+            currentFailed ? currentData.detail || currentData.message : null,
+            rebalanceFailed ? rebalanceData.detail || rebalanceData.message : null
+        )}`
+    );
+
+    positionTable.innerHTML = "";
+    tradeTable.innerHTML = "";
+
+    if (currentFailed) {
+        positionTable.innerHTML = `
+            <tr>
+                <td colspan="9">
+                    读取模拟持仓失败：${esc(currentData.message || "--")}
+                </td>
+            </tr>
+        `;
+    } else {
+        const positions = simulatedPortfolioPositionRows(
+            portfolio
+        );
+
+        if (positions.length === 0) {
+            positionTable.innerHTML = `
+                <tr>
+                    <td colspan="9">
+                        当前暂无模拟持仓
+                    </td>
+                </tr>
+            `;
+        }
+
+        positions.forEach(item => {
+            const pnlValue = Number(
+                item.unrealized_pnl ?? 0
+            );
+
+            const pnlClass = pnlValue >= 0
+                ? "green-text"
+                : "red-text";
+
+            positionTable.innerHTML += `
+                <tr>
+                    <td><strong>${esc(item.symbol || "--")}</strong></td>
+                    <td>${esc(item.quantity ?? "--")}</td>
+                    <td>${esc(simulatedPortfolioMoneyText(item.average_cost))}</td>
+                    <td>${esc(simulatedPortfolioMoneyText(item.market_price))}</td>
+                    <td>${esc(simulatedPortfolioMoneyText(item.market_value))}</td>
+                    <td>${esc(simulatedPortfolioRatioText(item.actual_weight))}</td>
+                    <td>${esc(simulatedPortfolioRatioText(item.target_weight))}</td>
+                    <td class="${pnlClass}">${esc(simulatedPortfolioMoneyText(item.unrealized_pnl))}</td>
+                    <td>${esc(item.last_action || "--")}</td>
+                </tr>
+            `;
+        });
+    }
+
+    if (rebalanceFailed) {
+        tradeTable.innerHTML = `
+            <tr>
+                <td colspan="7">
+                    读取最近模拟调仓失败：${esc(rebalanceData.message || "--")}
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    const trades = simulatedPortfolioTradeRows(
+        rebalance
+    );
+
+    if (trades.length === 0) {
+        tradeTable.innerHTML = `
+            <tr>
+                <td colspan="7">
+                    ${
+                        frozen
+                            ? "本轮已冻结调仓，没有新增模拟成交"
+                            : "本轮暂无模拟成交"
+                    }
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    trades.forEach(item => {
+        tradeTable.innerHTML += `
+            <tr>
+                <td><strong>${esc(item.symbol || "--")}</strong></td>
+                <td>
+                    <span class="badge ${simulatedPortfolioSideBadgeClass(item.side)}">
+                        ${esc(simulatedPortfolioSideText(item.side))}
+                    </span>
+                </td>
+                <td>${esc(item.quantity ?? "--")}</td>
+                <td>${esc(simulatedPortfolioMoneyText(item.price))}</td>
+                <td>${esc(simulatedPortfolioMoneyText(item.notional))}</td>
+                <td>${esc(simulatedPortfolioRatioText(item.target_weight))}</td>
+                <td>${item.real_order_sent === true ? "是" : "否（研究模拟）"}</td>
+            </tr>
+        `;
+    });
+}
+
+
+/* ==========================================================
    页面初始化与自动刷新
    ========================================================== */
 
@@ -2067,7 +2554,8 @@ async function initializeDashboard() {
         loadSignals(),
         loadHistoryDashboard(),
         loadDecisionCenter(),
-        loadRealtimeDecisions()
+        loadRealtimeDecisions(),
+        loadSimulatedPortfolio()
     ]);
 }
 
@@ -2082,6 +2570,8 @@ function scheduleSafeInterval(task, intervalMs) {
 }
 
 window.addEventListener("DOMContentLoaded", () => {
+    bindSimulatedPortfolioButtons();
+
     initializeDashboard().catch(error => {
         console.error("Dashboard 初始化异常：", error);
     });
@@ -2091,6 +2581,7 @@ window.addEventListener("DOMContentLoaded", () => {
     scheduleSafeInterval(loadMarketData, 5000);
     scheduleSafeInterval(loadSignals, 15000);
     scheduleSafeInterval(loadRealtimeDecisions, 15000);
+    scheduleSafeInterval(loadSimulatedPortfolio, 15000);
     scheduleSafeInterval(loadCandidates, 15000);
     scheduleSafeInterval(loadMutations, 15000);
     scheduleSafeInterval(loadHistoryBackfillStatus, 15000);

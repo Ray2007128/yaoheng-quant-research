@@ -30,6 +30,7 @@ import decision_engine
 import market_data
 import market_signal
 import realtime_decision_overlay
+import simulated_portfolio
 import signal_store
 import universe_manager
 
@@ -3171,6 +3172,8 @@ def start_system_components():
 
     start_realtime_overlay_engine()
 
+    simulated_portfolio.start_simulated_portfolio_worker()
+
     start_initial_history_backfill()
 
     print(
@@ -3183,6 +3186,10 @@ def start_system_components():
 
     print(
         ">>> 盘中实时决策叠加层已启动"
+    )
+
+    print(
+        ">>> 模拟持仓账本已启动"
     )
 
     print(
@@ -3374,6 +3381,10 @@ def system_status():
 
         "realtime_decision_overlay":
             get_realtime_overlay_status(),
+
+        "simulated_portfolio":
+            simulated_portfolio
+            .get_simulated_portfolio_status(),
 
         "stats":
             runtime_stats
@@ -4238,6 +4249,239 @@ def realtime_decisions_stop(
     return JSONResponse(
         stop_realtime_overlay_engine()
     )
+
+
+# ============================================================
+# API：模拟持仓账本
+#
+# 只用于研究模拟，不执行真实交易。
+#
+# 公开只读：
+# - status
+# - current
+# - latest-rebalance
+#
+# 管理写操作：
+# - refresh-now
+# - start
+# - stop
+# - reset
+# ============================================================
+
+@app.get(
+    "/api/simulated-portfolio/status"
+)
+def simulated_portfolio_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "status":
+            simulated_portfolio
+            .get_simulated_portfolio_status()
+    })
+
+
+@app.get(
+    "/api/simulated-portfolio/current"
+)
+def simulated_portfolio_current():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "portfolio":
+            simulated_portfolio
+            .get_current_portfolio()
+    })
+
+
+@app.get(
+    "/api/simulated-portfolio/latest-rebalance"
+)
+def simulated_portfolio_latest_rebalance():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "rebalance":
+            simulated_portfolio
+            .get_latest_rebalance()
+    })
+
+
+@app.post(
+    "/api/simulated-portfolio/refresh-now"
+)
+def simulated_portfolio_refresh_now(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    try:
+        return JSONResponse(
+            simulated_portfolio
+            .run_once()
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "模拟持仓账本刷新失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
+
+
+@app.post(
+    "/api/simulated-portfolio/start"
+)
+def simulated_portfolio_start(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    try:
+        return JSONResponse(
+            simulated_portfolio
+            .start_simulated_portfolio_worker()
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "模拟持仓账本启动失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
+
+
+@app.post(
+    "/api/simulated-portfolio/stop"
+)
+def simulated_portfolio_stop(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    try:
+        return JSONResponse(
+            simulated_portfolio
+            .stop_simulated_portfolio_worker()
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "模拟持仓账本暂停失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
+
+
+@app.post(
+    "/api/simulated-portfolio/reset"
+)
+def simulated_portfolio_reset(
+    request: Request,
+    initial_cash: float = 100000.0
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    try:
+        worker_status = (
+            simulated_portfolio
+            .get_simulated_portfolio_status()
+        )
+
+        worker_was_running = (
+            worker_status.get(
+                "running"
+            )
+            is True
+        )
+
+        if worker_was_running:
+            simulated_portfolio.stop_simulated_portfolio_worker()
+
+        result = (
+            simulated_portfolio
+            .reset_simulated_portfolio(
+                initial_cash=
+                    initial_cash
+            )
+        )
+
+        if worker_was_running:
+            simulated_portfolio.start_simulated_portfolio_worker()
+
+        result[
+            "worker_restarted"
+        ] = worker_was_running
+
+        return JSONResponse(
+            result
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "模拟持仓账本重置失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
 
 
 # ============================================================
