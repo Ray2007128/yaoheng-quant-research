@@ -32,6 +32,7 @@ import market_signal
 import realtime_decision_overlay
 import simulated_portfolio
 import signal_store
+import storage_manager
 import universe_manager
 
 
@@ -3263,6 +3264,167 @@ def dashboard(
     )
 
 
+
+# ============================================================
+# API：Railway Volume / data 存储管理
+#
+# 当前阶段只开放：
+# - 存储状态扫描
+# - 清理计划
+# - 写入 storage_status.json
+# - dry-run 清理预演
+#
+# 暂不开放真实删除接口，避免误删关键研究数据。
+# ============================================================
+
+@app.get(
+    "/api/storage/status"
+)
+def storage_status(
+    max_candidates: int = 80
+):
+    clean_limit = max(
+        1,
+
+        min(
+            safe_int(
+                max_candidates,
+                80
+            ),
+
+            300
+        )
+    )
+
+    return JSONResponse(
+        storage_manager
+        .get_storage_status(
+            max_candidates=
+                clean_limit
+        )
+    )
+
+
+@app.get(
+    "/api/storage/cleanup-plan"
+)
+def storage_cleanup_plan(
+    max_candidates: int = 200
+):
+    clean_limit = max(
+        1,
+
+        min(
+            safe_int(
+                max_candidates,
+                200
+            ),
+
+            1000
+        )
+    )
+
+    return JSONResponse(
+        storage_manager
+        .get_cleanup_plan(
+            max_candidates=
+                clean_limit
+        )
+    )
+
+
+@app.post(
+    "/api/storage/write-status"
+)
+def storage_write_status(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    try:
+        return JSONResponse(
+            storage_manager
+            .write_storage_status_file()
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "写入 storage_status.json 失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
+
+
+@app.post(
+    "/api/storage/cleanup-dry-run"
+)
+def storage_cleanup_dry_run(
+    request: Request,
+    limit: int = 200
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    clean_limit = max(
+        1,
+
+        min(
+            safe_int(
+                limit,
+                200
+            ),
+
+            1000
+        )
+    )
+
+    try:
+        return JSONResponse(
+            storage_manager
+            .run_cleanup(
+                dry_run=
+                    True,
+
+                limit=
+                    clean_limit
+            )
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "存储清理 dry-run 失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
+
+
 # ============================================================
 # API：基础状态
 # ============================================================
@@ -3385,6 +3547,17 @@ def system_status():
         "simulated_portfolio":
             simulated_portfolio
             .get_simulated_portfolio_status(),
+
+        "storage_manager": {
+            "enabled":
+                True,
+
+            "module_version":
+                storage_manager.MODULE_VERSION,
+
+            "message":
+                "存储管理模块已接入；完整扫描请调用 /api/storage/status"
+        },
 
         "stats":
             runtime_stats
