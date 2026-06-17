@@ -9,16 +9,18 @@
 #
 # 功能：
 # 1. 检查当前目录是否为 Git 仓库
-# 2. 检查是否存在修改
-# 3. 检查是否错误追踪 .env
-# 4. 扫描源码中的疑似明文凭证
-# 5. 自动排除本地备份和临时文件
-# 6. 展示待提交文件
-# 7. 二次确认后 git add / commit / push
+# 2. 自动清理常见文本文件的行尾空格和文件末尾多余空行
+# 3. 检查是否存在修改
+# 4. 检查是否错误追踪 .env
+# 5. 扫描源码中的疑似明文凭证
+# 6. 自动排除本地备份和临时文件
+# 7. 展示待提交文件
+# 8. 二次确认后 git add / commit / push
 #
 # 注意：
 # - 本脚本只负责上传 GitHub。
 # - Railway 是否自动部署取决于 Railway 项目设置。
+# - 如果 git push 因网络失败，commit 可能已经成功，只需稍后单独 git push origin main。
 # ============================================================
 
 set -euo pipefail
@@ -41,10 +43,121 @@ fi
 
 
 # ------------------------------------------------------------
+# 自动清理常见格式问题
+#
+# 目的：
+# - 避免 HTML / CSS / JS / Python 文件因 trailing whitespace
+#   或文件末尾多余空行反复被 git diff --check 拦截。
+#
+# 行为：
+# - 只处理常见文本源码文件。
+# - 跳过 .git / data / venv / __pycache__ 等目录。
+# - 跳过 .env、备份文件、临时文件。
+# - 删除每一行末尾空格和 tab。
+# - 文件末尾统一保留一个换行。
+# ------------------------------------------------------------
+
+echo
+echo "正在自动清理常见文本格式问题……"
+
+python3 - <<'PY'
+from pathlib import Path
+
+
+ROOT = Path(".")
+
+EXCLUDED_DIRS = {
+    ".git",
+    ".venv",
+    "venv",
+    "env",
+    "data",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+}
+
+TEXT_SUFFIXES = {
+    ".py",
+    ".js",
+    ".html",
+    ".css",
+    ".sh",
+    ".json",
+    ".txt",
+    ".yaml",
+    ".yml",
+    ".toml",
+    ".ini",
+    ".cfg",
+    ".md",
+}
+
+SKIP_NAME_PARTS = [
+    ".backup_before_",
+]
+
+SKIP_SUFFIXES = {
+    ".bak",
+    ".tmp",
+}
+
+
+def should_skip(path: Path) -> bool:
+    if any(part in EXCLUDED_DIRS for part in path.parts):
+        return True
+
+    if path.name.startswith(".env") and path.name != ".env.example":
+        return True
+
+    if any(marker in path.name for marker in SKIP_NAME_PARTS):
+        return True
+
+    if path.suffix.lower() in SKIP_SUFFIXES:
+        return True
+
+    if path.suffix.lower() not in TEXT_SUFFIXES:
+        return True
+
+    return False
+
+
+changed = []
+
+for path in ROOT.rglob("*"):
+    if not path.is_file():
+        continue
+
+    if should_skip(path):
+        continue
+
+    try:
+        original = path.read_text(encoding="utf-8")
+    except Exception:
+        continue
+
+    cleaned = "\n".join(line.rstrip() for line in original.splitlines()) + "\n"
+
+    if cleaned != original:
+        path.write_text(cleaned, encoding="utf-8")
+        changed.append(str(path))
+
+
+if changed:
+    print("已自动清理以下文件：")
+    for item in changed:
+        print(f"- {item}")
+else:
+    print("未发现需要自动清理的文本格式问题。")
+PY
+
+
+# ------------------------------------------------------------
 # 检查是否存在尚未提交的修改
 # ------------------------------------------------------------
 
 if [ -z "$(git status --porcelain)" ]; then
+    echo
     echo "当前没有需要上传的新修改。"
     exit 0
 fi
@@ -90,11 +203,6 @@ fi
 #
 # 只提示文件、行号和字段名称。
 # 不会在终端中回显疑似密码内容。
-#
-# SAFE_KEY_NAMES：
-# - 只允许明确列出的安全标识符跳过扫描。
-# - ADMIN_TOKEN_STORAGE_KEY 只是浏览器 sessionStorage 的键名，
-#   不是实际管理 Token。
 # ------------------------------------------------------------
 
 echo "正在扫描源码中的疑似明文凭证……"
@@ -115,13 +223,14 @@ EXCLUDED_DIRS = {
     "data",
     "__pycache__",
     ".pytest_cache",
-    ".mypy_cache"
+    ".mypy_cache",
 }
 
 SCANNED_SUFFIXES = {
     ".py",
     ".js",
     ".html",
+    ".css",
     ".sh",
     ".json",
     ".txt",
@@ -129,7 +238,8 @@ SCANNED_SUFFIXES = {
     ".yml",
     ".toml",
     ".ini",
-    ".cfg"
+    ".cfg",
+    ".md",
 }
 
 SAFE_MARKERS = {
@@ -145,11 +255,11 @@ SAFE_MARKERS = {
     "在这里填写你的 Brain 邮箱",
     "在这里填写你的 Brain 密码",
     "在这里填写你的 API Key ID",
-    "在这里填写你的 Secret Key"
+    "在这里填写你的 Secret Key",
 }
 
 SAFE_KEY_NAMES = {
-    "ADMIN_TOKEN_STORAGE_KEY"
+    "ADMIN_TOKEN_STORAGE_KEY",
 }
 
 PATTERN = re.compile(
@@ -183,17 +293,16 @@ PATTERN = re.compile(
 
 
 def should_skip(path: pathlib.Path) -> bool:
-    if any(
-        part in EXCLUDED_DIRS
-        for part in path.parts
-    ):
+    if any(part in EXCLUDED_DIRS for part in path.parts):
         return True
 
-    if (
-        path.name.startswith(".env")
-        and
-        path.name != ".env.example"
-    ):
+    if path.name.startswith(".env") and path.name != ".env.example":
+        return True
+
+    if ".backup_before_" in path.name:
+        return True
+
+    if path.suffix.lower() in {".bak", ".tmp"}:
         return True
 
     return False
@@ -212,111 +321,51 @@ for path in ROOT.rglob("*"):
         continue
 
     try:
-        text = path.read_text(
-            encoding="utf-8"
-        )
-
+        text = path.read_text(encoding="utf-8")
     except Exception:
         continue
 
-    for line_number, line in enumerate(
-        text.splitlines(),
-        start=1
-    ):
-        for match in PATTERN.finditer(
-            line
-        ):
-            key = (
-                match
-                .group(
-                    "key"
-                )
-                .strip()
-            )
-
-            normalized_key = (
-                key
-                .upper()
-            )
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        for match in PATTERN.finditer(line):
+            key = match.group("key").strip()
+            normalized_key = key.upper()
 
             if normalized_key in SAFE_KEY_NAMES:
                 continue
 
-            value = (
-                match
-                .group(
-                    "value"
-                )
-                .strip()
-            )
-
-            normalized = (
-                value
-                .strip()
-                .upper()
-            )
+            value = match.group("value").strip()
+            normalized = value.strip().upper()
 
             if normalized in SAFE_MARKERS:
                 continue
 
             if (
-                normalized.startswith(
-                    "YOUR_"
-                )
-                or
-                "PLACEHOLDER" in normalized
-                or
-                "CHANGE_ME" in normalized
-                or
-                "EXAMPLE" in normalized
-                or
-                "在这里填写" in value
+                normalized.startswith("YOUR_")
+                or "PLACEHOLDER" in normalized
+                or "CHANGE_ME" in normalized
+                or "EXAMPLE" in normalized
+                or "在这里填写" in value
             ):
                 continue
 
-            findings.append(
-                (
-                    str(
-                        path
-                    ),
-                    line_number,
-                    key
-                )
-            )
+            findings.append((str(path), line_number, key))
 
 
 if findings:
     print()
-    print(
-        "错误：发现疑似写入源码的明文凭证。"
-    )
-
-    print(
-        "请检查以下位置，不要继续上传："
-    )
-
+    print("错误：发现疑似写入源码的明文凭证。")
+    print("请检查以下位置，不要继续上传：")
     print()
 
     for path, line_number, key in findings:
-        print(
-            f"- {path}:{line_number} "
-            f"字段={key}"
-        )
+        print(f"- {path}:{line_number} 字段={key}")
 
     print()
-
-    print(
-        "处理完成后重新运行 deploy.sh。"
-    )
-
-    sys.exit(
-        1
-    )
+    print("处理完成后重新运行 deploy.sh。")
+    sys.exit(1)
 
 
-print(
-    "源码敏感信息扫描通过。"
-)
+print("源码敏感信息扫描通过。")
 PY
 
 
@@ -409,7 +458,7 @@ fi
 if ! git diff --cached --check; then
     echo
     echo "错误：暂存区存在格式问题。"
-    echo "请修复后重新执行 deploy.sh。"
+    echo "自动清理未能覆盖该问题，请手动修复后重新执行 deploy.sh。"
     exit 1
 fi
 
@@ -441,7 +490,16 @@ git commit -m "$COMMIT_MESSAGE"
 echo
 echo "正在推送到 GitHub"
 
-git push
+if ! git push; then
+    echo
+    echo "错误：commit 已创建，但推送 GitHub 失败。"
+    echo "这通常是网络、代理或 GitHub 连接问题，不代表代码提交失败。"
+    echo
+    echo "请稍后或切换网络后运行："
+    echo "git push origin main"
+    echo
+    exit 1
+fi
 
 
 echo

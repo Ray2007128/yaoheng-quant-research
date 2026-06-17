@@ -1107,7 +1107,7 @@ def build_symbol_metrics(
 
                 for item in days
             ),
-              
+
         "coverage_pct":
             coverage_pct,
 
@@ -1246,8 +1246,8 @@ def build_summary(
 
         "total_minute_rows":
             total_minute_rows,
-        
-        
+
+
         "symbol_count":
             len(
                 rows
@@ -1297,7 +1297,7 @@ def build_summary(
 
                 for item in rows
             ),
-        
+
         "positive_count":
             sum(
                 item[
