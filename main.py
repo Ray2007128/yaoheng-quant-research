@@ -33,6 +33,8 @@ import realtime_decision_overlay
 import simulated_portfolio
 import signal_store
 import storage_manager
+import theme_strength_engine
+import theme_universe
 import universe_manager
 
 
@@ -3426,6 +3428,205 @@ def storage_cleanup_dry_run(
 
 
 # ============================================================
+# API：行业 / 主题地图与主题强度评分
+#
+# 当前阶段：
+# - 只读接口
+# - 不接东方财富
+# - 不接 AI
+# - 基于 theme_universe.py 的多层行业地图
+# - 基于现有 market_snapshot 与 market_signal 计算行情确认分
+# ============================================================
+
+@app.get(
+    "/api/themes/universe"
+)
+def themes_universe():
+    try:
+        return JSONResponse(
+            theme_universe
+            .get_theme_universe_snapshot()
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "读取行业主题地图失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "major_themes":
+                [],
+
+            "subthemes":
+                []
+        })
+
+
+@app.get(
+    "/api/themes/tree"
+)
+def themes_tree():
+    try:
+        return JSONResponse({
+            "ok":
+                True,
+
+            "module":
+                "theme_universe",
+
+            "module_version":
+                theme_universe.MODULE_VERSION,
+
+            "research_mode":
+                "simulation_only",
+
+            "theme_tree":
+                theme_universe
+                .get_theme_tree()
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "读取行业主题树失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "theme_tree":
+                {}
+        })
+
+
+@app.get(
+    "/api/themes/strength"
+)
+def themes_strength(
+    persist: bool = False
+):
+    try:
+        market_rows = (
+            market_snapshot_rows()
+        )
+
+        signal_rows = (
+            market_signal
+            .get_signal_snapshot()
+        )
+
+        snapshot = (
+            theme_strength_engine
+            .build_theme_strength_snapshot(
+                market_rows=
+                    market_rows,
+
+                signal_rows=
+                    signal_rows,
+
+                event_scores=
+                    [],
+
+                persist=
+                    persist
+            )
+        )
+
+        snapshot[
+            "message"
+        ] = (
+            "主题强度评分读取成功。当前版本只使用行情与市场信号；"
+            "7 日资讯事件分后续接入。"
+        )
+
+        return JSONResponse(
+            snapshot
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "计算主题强度评分失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "major_themes":
+                [],
+
+            "subthemes":
+                []
+        })
+
+
+@app.get(
+    "/api/themes/symbol/{symbol}"
+)
+def themes_symbol_lookup(
+    symbol: str
+):
+    clean_symbol = (
+        str(
+            symbol
+        )
+        .strip()
+        .upper()
+    )
+
+    try:
+        return JSONResponse({
+            "ok":
+                True,
+
+            "symbol":
+                clean_symbol,
+
+            "themes":
+                theme_universe
+                .find_symbol_themes(
+                    clean_symbol
+                )
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "股票主题反查失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "symbol":
+                clean_symbol,
+
+            "themes":
+                []
+        })
+
+
+
+# ============================================================
 # API：基础状态
 # ============================================================
 
@@ -3557,6 +3758,20 @@ def system_status():
 
             "message":
                 "存储管理模块已接入；完整扫描请调用 /api/storage/status"
+        },
+
+        "theme_engine": {
+            "enabled":
+                True,
+
+            "theme_universe_version":
+                theme_universe.MODULE_VERSION,
+
+            "theme_strength_engine_version":
+                theme_strength_engine.MODULE_VERSION,
+
+            "message":
+                "行业主题分层与主题强度评分模块已接入；完整数据请调用 /api/themes/universe 和 /api/themes/strength"
         },
 
         "stats":
