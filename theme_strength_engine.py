@@ -6,19 +6,22 @@
 2. 接收市场行情 rows、市场信号 rows、事件评分 rows。
 3. 计算大行业和细分行业的综合分数。
 4. 输出可供蓝白热力图 UI 使用的数据结构。
-5. 仅用于研究模拟，不构成真实交易建议。
+5. 支持“大方向今日分 / 7天分 / 变化 / 原因 / 细分板块 / 股票”结构。
+6. 仅用于研究模拟，不构成真实交易建议。
 
 设计原则：
 - 不是简单看涨跌幅。
 - 主题评分由行情确认、扩散度、龙头强度、成交量确认、事件分、风险惩罚共同组成。
-- 资讯事件分可以后续接入东方财富、AI 分类或规则评分。
-- 当前版本先支持用现有行情/信号数据计算“市场确认分”。
+- UI 第一层显示大方向方格：今日评分 + 7天评分。
+- 点击大方向后显示细分板块：今日评分、7天评分、加减变化、今日原因、对应股票。
+- 当前 7 天评分为估算版；后续接东方财富 / AI 事件评分 / 7 天资讯库后，会替换为真实 7 天事件评分。
 """
 
 from __future__ import annotations
 
 import json
 import math
+
 from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -28,7 +31,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import theme_universe
 
 
-MODULE_VERSION = "1.0.0"
+MODULE_VERSION = "1.1.0"
 RESEARCH_MODE = "simulation_only"
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -106,11 +109,16 @@ def safe_json_read(path: Path, default: Any) -> Any:
     try:
         with path.open("r", encoding="utf-8") as file:
             return json.load(file)
+
     except Exception:
         return deepcopy(default)
 
 
-def first_present(payload: Dict[str, Any], keys: Sequence[str], default: Any = None) -> Any:
+def first_present(
+    payload: Dict[str, Any],
+    keys: Sequence[str],
+    default: Any = None,
+) -> Any:
     if not isinstance(payload, dict):
         return default
 
@@ -121,6 +129,69 @@ def first_present(payload: Dict[str, Any], keys: Sequence[str], default: Any = N
             return value
 
     return default
+
+
+def score_to_points(score: float) -> int:
+    """
+    把 0-100 分映射成 UI 上显示的 -5 到 +5 分。
+    例如：
+    90-100 → +4/+5
+    70 左右 → +2
+    50 左右 → 0
+    30 左右 → -2
+    """
+    value = safe_float(score, 50.0)
+    points = round((value - 50.0) / 10.0)
+    return int(clamp(points, -5, 5))
+
+
+def score_change_to_points(today_score: float, seven_day_score: float) -> int:
+    change = safe_float(today_score) - safe_float(seven_day_score)
+    return int(clamp(round(change / 10.0), -5, 5))
+
+
+def signed_points_text(value: int) -> str:
+    if value > 0:
+        return f"+{value}"
+
+    return str(value)
+
+
+def score_change_label(change_points: int) -> str:
+    if change_points >= 2:
+        return "明显升温"
+
+    if change_points == 1:
+        return "小幅升温"
+
+    if change_points == 0:
+        return "基本持平"
+
+    if change_points == -1:
+        return "小幅降温"
+
+    return "明显降温"
+
+
+def heat_level_from_score(score: float) -> int:
+    value = safe_float(score, 50.0)
+
+    if value >= 85:
+        return 5
+
+    if value >= 70:
+        return 4
+
+    if value >= 55:
+        return 3
+
+    if value >= 40:
+        return 2
+
+    if value >= 20:
+        return 1
+
+    return 0
 
 
 # ============================================================
@@ -228,7 +299,9 @@ def normalize_market_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
-def normalize_rows(rows: Optional[Iterable[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+def normalize_rows(
+    rows: Optional[Iterable[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
     output = []
 
     for row in rows or []:
@@ -244,12 +317,6 @@ def merge_market_and_signal_rows(
     market_rows: Optional[Iterable[Dict[str, Any]]] = None,
     signal_rows: Optional[Iterable[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
-    """
-    market_rows 和 signal_rows 可能都包含同一股票。
-    合并逻辑：
-    - market_rows 提供 price/change/volume 基础行情。
-    - signal_rows 可覆盖 score/risk/direction 等信号字段。
-    """
     merged: Dict[str, Dict[str, Any]] = {}
 
     for row in normalize_rows(market_rows):
@@ -257,6 +324,7 @@ def merge_market_and_signal_rows(
 
     for row in normalize_rows(signal_rows):
         existing = merged.get(row["symbol"], {})
+
         combined = {
             **existing,
             **{
@@ -265,6 +333,7 @@ def merge_market_and_signal_rows(
                 if value not in [None, "", "--"]
             },
         }
+
         combined["symbol"] = row["symbol"]
         merged[row["symbol"]] = combined
 
@@ -450,7 +519,7 @@ def aggregate_event_scores(
 
 
 # ============================================================
-# 细分主题评分
+# 细分主题评分部件
 # ============================================================
 
 def calculate_breadth_score(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -489,7 +558,11 @@ def calculate_leader_score(scored_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         reverse=True,
     )[:5]
 
-    leader_avg = sum(safe_float(item.get("composite_score")) for item in leaders) / max(1, len(leaders))
+    leader_avg = (
+        sum(safe_float(item.get("composite_score")) for item in leaders)
+        / max(1, len(leaders))
+    )
+
     leader_score = clamp((leader_avg - 50.0) * 0.7, -25.0, 25.0)
 
     return {
@@ -547,6 +620,114 @@ def calculate_risk_penalty(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def estimate_seven_day_score(
+    today_score: float,
+    event_score_component: float,
+    breadth_score: float,
+    volume_score: float,
+) -> float:
+    """
+    当前没有真实 7 天资讯库时，先生成一个稳定的 7 天估算分：
+    - 今日分权重 55%
+    - 事件分权重 20%
+    - 扩散度权重 15%
+    - 成交量确认权重 10%
+
+    后续接入东方财富 / 事件库后，这里会替换为真实 7 天事件分与 7 天行情确认分。
+    """
+    event_base = 50.0 + clamp(event_score_component, -25.0, 25.0)
+    breadth_base = 50.0 + clamp(breadth_score, -30.0, 30.0)
+    volume_base = 50.0 + clamp(volume_score, -15.0, 15.0)
+
+    score = (
+        safe_float(today_score) * 0.55
+        + event_base * 0.20
+        + breadth_base * 0.15
+        + volume_base * 0.10
+    )
+
+    return clamp(score, 0.0, 100.0)
+
+
+def build_subtheme_reason(
+    subtheme_name: str,
+    today_score: float,
+    seven_day_score: float,
+    breadth: Dict[str, Any],
+    leader: Dict[str, Any],
+    volume: Dict[str, Any],
+    risk: Dict[str, Any],
+    event_info: Dict[str, Any],
+) -> str:
+    reasons = []
+
+    score_change_points = score_change_to_points(today_score, seven_day_score)
+
+    if score_change_points > 0:
+        reasons.append("今日较7天均值升温")
+    elif score_change_points < 0:
+        reasons.append("今日较7天均值降温")
+    else:
+        reasons.append("今日与7天均值基本持平")
+
+    positive_ratio = safe_float(breadth.get("positive_ratio"))
+
+    if positive_ratio >= 0.65:
+        reasons.append("板块内上涨扩散较好")
+    elif positive_ratio <= 0.35:
+        reasons.append("板块内上涨扩散不足")
+    else:
+        reasons.append("板块扩散中性")
+
+    leaders = leader.get("leaders", [])
+    if leaders:
+        leader_symbols = [
+            item.get("symbol")
+            for item in leaders[:3]
+            if item.get("symbol")
+        ]
+
+        if leader_symbols:
+            reasons.append("龙头：" + " / ".join(leader_symbols))
+
+    average_volume_ratio = safe_float(volume.get("average_volume_ratio"), 1.0)
+    if average_volume_ratio >= 1.5:
+        reasons.append("成交量有确认")
+    elif average_volume_ratio < 0.8:
+        reasons.append("成交量确认不足")
+
+    if safe_int(event_info.get("event_count")) > 0:
+        if safe_float(event_info.get("event_score_total")) > 0:
+            reasons.append("事件分偏利好")
+        elif safe_float(event_info.get("event_score_total")) < 0:
+            reasons.append("事件分偏利空")
+
+    if safe_float(risk.get("high_risk_ratio")) >= 0.4:
+        reasons.append("高风险标的占比较高")
+
+    if not reasons:
+        return f"{subtheme_name} 当前缺少有效行情确认。"
+
+    return "，".join(reasons) + "。"
+
+
+def compact_symbol_list(symbols: List[str], max_count: int = 8) -> str:
+    clean = [
+        normalize_symbol(symbol)
+        for symbol in symbols
+        if normalize_symbol(symbol)
+    ]
+
+    if len(clean) <= max_count:
+        return " / ".join(clean)
+
+    return " / ".join(clean[:max_count]) + f" 等 {len(clean)} 只"
+
+
+# ============================================================
+# 细分主题评分
+# ============================================================
+
 def score_subtheme(
     major_theme_id: str,
     subtheme_id: str,
@@ -557,6 +738,12 @@ def score_subtheme(
     symbols = [
         normalize_symbol(symbol)
         for symbol in subtheme.get("symbols", [])
+    ]
+
+    symbols = [
+        symbol
+        for symbol in symbols
+        if symbol
     ]
 
     matched_rows = [
@@ -610,21 +797,58 @@ def score_subtheme(
         + (50.0 + risk["risk_penalty"]) * 0.05
     )
 
-    composite_score = clamp(composite_score, 0.0, 100.0)
+    today_score = clamp(composite_score, 0.0, 100.0)
 
-    heatmap = theme_universe.heatmap_bucket(composite_score)
+    seven_day_score = estimate_seven_day_score(
+        today_score=today_score,
+        event_score_component=event_score_component,
+        breadth_score=safe_float(breadth.get("breadth_score")),
+        volume_score=safe_float(volume.get("volume_confirmation_score")),
+    )
+
+    today_points = score_to_points(today_score)
+    seven_day_points = score_to_points(seven_day_score)
+    score_change = today_score - seven_day_score
+    score_change_points = today_points - seven_day_points
+
+    heatmap = theme_universe.heatmap_bucket(today_score)
+
+    today_reason = build_subtheme_reason(
+        subtheme_name=str(subtheme.get("name") or subtheme_id),
+        today_score=today_score,
+        seven_day_score=seven_day_score,
+        breadth=breadth,
+        leader=leader,
+        volume=volume,
+        risk=risk,
+        event_info=event_info,
+    )
 
     return {
         "major_theme_id": major_theme_id,
         "subtheme_id": subtheme_id,
         "subtheme_name": subtheme.get("name"),
+        "name": subtheme.get("name"),
         "description": subtheme.get("description"),
         "symbols": symbols,
+        "symbols_text": compact_symbol_list(symbols),
         "etfs": list(subtheme.get("etfs", [])),
         "matched_symbol_count": len(matched_rows),
         "total_symbol_count": len(symbols),
         "coverage_ratio": round(len(matched_rows) / max(1, len(symbols)), 4),
-        "composite_score": round(composite_score, 4),
+
+        "composite_score": round(today_score, 4),
+        "today_score": round(today_score, 4),
+        "today_points": today_points,
+        "today_points_text": signed_points_text(today_points),
+        "seven_day_score": round(seven_day_score, 4),
+        "seven_day_points": seven_day_points,
+        "seven_day_points_text": signed_points_text(seven_day_points),
+        "score_change": round(score_change, 4),
+        "score_change_points": score_change_points,
+        "score_change_points_text": signed_points_text(score_change_points),
+        "score_change_label": score_change_label(score_change_points),
+
         "market_score": round(market_score, 4),
         "event_score_component": round(event_score_component, 4),
         "event_info": event_info,
@@ -633,10 +857,14 @@ def score_subtheme(
         "volume": volume,
         "risk": risk,
         "heatmap": heatmap,
+        "heat_level": heat_level_from_score(today_score),
+        "today_reason": today_reason,
+        "reason": today_reason,
         "top_symbols": leader["leaders"],
         "all_scored_symbols": scored_rows,
         "score_explanation": {
-            "formula": "主题分 = 行情均分45% + 扩散度15% + 龙头强度15% + 成交量确认10% + 事件分10% + 风险调整5%",
+            "formula": "今日分 = 行情均分45% + 扩散度15% + 龙头强度15% + 成交量确认10% + 事件分10% + 风险调整5%",
+            "seven_day_formula": "7天分当前为估算：今日行情55% + 事件分20% + 扩散度15% + 成交量10%；后续接入真实7天资讯事件分。",
             "storage_note": "这里保存的是主题评分摘要，不替代原始行情数据。",
         },
     }
@@ -646,16 +874,86 @@ def score_subtheme(
 # 大行业评分
 # ============================================================
 
+def build_major_reason(
+    major_name: str,
+    today_score: float,
+    seven_day_score: float,
+    subtheme_scores: List[Dict[str, Any]],
+) -> str:
+    if not subtheme_scores:
+        return f"{major_name} 当前没有足够行情数据。"
+
+    score_change_points = score_change_to_points(today_score, seven_day_score)
+
+    hot = [
+        item
+        for item in subtheme_scores
+        if safe_float(item.get("today_score")) >= 70
+    ]
+
+    weak = [
+        item
+        for item in subtheme_scores
+        if safe_float(item.get("today_score")) < 40
+    ]
+
+    top = sorted(
+        subtheme_scores,
+        key=lambda item: safe_float(item.get("today_score")),
+        reverse=True,
+    )[:3]
+
+    reasons = []
+
+    if score_change_points > 0:
+        reasons.append("大方向今日较7天均值升温")
+    elif score_change_points < 0:
+        reasons.append("大方向今日较7天均值降温")
+    else:
+        reasons.append("大方向今日与7天均值基本持平")
+
+    if hot:
+        reasons.append(
+            "强细分：" +
+            " / ".join(
+                str(item.get("subtheme_name"))
+                for item in hot[:3]
+            )
+        )
+
+    if weak and len(weak) >= 2:
+        reasons.append(
+            "拖累细分：" +
+            " / ".join(
+                str(item.get("subtheme_name"))
+                for item in weak[:3]
+            )
+        )
+
+    top_names = [
+        str(item.get("subtheme_name"))
+        for item in top
+        if item.get("subtheme_name")
+    ]
+
+    if top_names:
+        reasons.append("当前核心观察：" + " / ".join(top_names))
+
+    return "，".join(reasons) + "。"
+
+
 def score_major_theme(
     major_theme_id: str,
     major_theme: Dict[str, Any],
     subtheme_scores: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
     if not subtheme_scores:
-        composite_score = 0.0
+        today_score = 0.0
+        seven_day_score = 0.0
         top_subthemes = []
     else:
-        weighted_total = 0.0
+        weighted_today_total = 0.0
+        weighted_seven_day_total = 0.0
         weight_sum = 0.0
 
         for item in subtheme_scores:
@@ -663,16 +961,23 @@ def score_major_theme(
             matched_count = safe_int(item.get("matched_symbol_count"))
             weight = max(0.25, coverage) * max(1, matched_count)
 
-            weighted_total += safe_float(item.get("composite_score")) * weight
+            weighted_today_total += safe_float(item.get("today_score")) * weight
+            weighted_seven_day_total += safe_float(item.get("seven_day_score")) * weight
             weight_sum += weight
 
-        composite_score = weighted_total / max(1.0, weight_sum)
+        today_score = weighted_today_total / max(1.0, weight_sum)
+        seven_day_score = weighted_seven_day_total / max(1.0, weight_sum)
 
         top_subthemes = sorted(
             subtheme_scores,
-            key=lambda item: safe_float(item.get("composite_score")),
+            key=lambda item: safe_float(item.get("today_score")),
             reverse=True,
         )[:8]
+
+    score_change = today_score - seven_day_score
+    today_points = score_to_points(today_score)
+    seven_day_points = score_to_points(seven_day_score)
+    score_change_points = today_points - seven_day_points
 
     event_score_total = sum(
         safe_float(item.get("event_info", {}).get("event_score_total"))
@@ -690,23 +995,43 @@ def score_major_theme(
     )
 
     positive_subtheme_count = sum(
-        safe_float(item.get("composite_score")) >= 60.0
+        safe_float(item.get("today_score")) >= 60.0
         for item in subtheme_scores
     )
 
     hot_subtheme_count = sum(
-        safe_float(item.get("composite_score")) >= 70.0
+        safe_float(item.get("today_score")) >= 70.0
         for item in subtheme_scores
     )
 
-    heatmap = theme_universe.heatmap_bucket(composite_score)
+    heatmap = theme_universe.heatmap_bucket(today_score)
+    major_name = major_theme.get("name")
+    main_reason = build_major_reason(
+        major_name=str(major_name or major_theme_id),
+        today_score=today_score,
+        seven_day_score=seven_day_score,
+        subtheme_scores=subtheme_scores,
+    )
 
     return {
         "major_theme_id": major_theme_id,
-        "major_theme_name": major_theme.get("name"),
-        "major_display_name": major_theme.get("display_name", major_theme.get("name")),
+        "major_theme_name": major_name,
+        "major_display_name": major_theme.get("display_name", major_name),
+        "name": major_theme.get("display_name", major_name),
         "description": major_theme.get("description"),
-        "composite_score": round(composite_score, 4),
+
+        "composite_score": round(today_score, 4),
+        "today_score": round(today_score, 4),
+        "today_points": today_points,
+        "today_points_text": signed_points_text(today_points),
+        "seven_day_score": round(seven_day_score, 4),
+        "seven_day_points": seven_day_points,
+        "seven_day_points_text": signed_points_text(seven_day_points),
+        "score_change": round(score_change, 4),
+        "score_change_points": score_change_points,
+        "score_change_points_text": signed_points_text(score_change_points),
+        "score_change_label": score_change_label(score_change_points),
+
         "event_score_total": round(event_score_total, 4),
         "matched_symbol_count": matched_symbol_count,
         "total_symbol_count": total_symbol_count,
@@ -715,12 +1040,28 @@ def score_major_theme(
         "positive_subtheme_count": positive_subtheme_count,
         "hot_subtheme_count": hot_subtheme_count,
         "heatmap": heatmap,
+        "heat_level": heat_level_from_score(today_score),
+        "main_reason": main_reason,
+        "reason": main_reason,
+
         "top_subthemes": [
             {
                 "subtheme_id": item.get("subtheme_id"),
                 "subtheme_name": item.get("subtheme_name"),
-                "composite_score": item.get("composite_score"),
+                "today_score": item.get("today_score"),
+                "today_points": item.get("today_points"),
+                "today_points_text": item.get("today_points_text"),
+                "seven_day_score": item.get("seven_day_score"),
+                "seven_day_points": item.get("seven_day_points"),
+                "seven_day_points_text": item.get("seven_day_points_text"),
+                "score_change_points": item.get("score_change_points"),
+                "score_change_points_text": item.get("score_change_points_text"),
+                "score_change_label": item.get("score_change_label"),
+                "today_reason": item.get("today_reason"),
                 "heatmap": item.get("heatmap"),
+                "heat_level": item.get("heat_level"),
+                "symbols": item.get("symbols", []),
+                "symbols_text": item.get("symbols_text", ""),
                 "matched_symbol_count": item.get("matched_symbol_count"),
                 "top_symbols": [
                     symbol_row.get("symbol")
@@ -729,6 +1070,8 @@ def score_major_theme(
             }
             for item in top_subthemes
         ],
+
+        "subthemes": subtheme_scores,
     }
 
 
@@ -742,9 +1085,13 @@ def build_theme_strength_snapshot(
     event_scores: Optional[Iterable[Dict[str, Any]]] = None,
     persist: bool = False,
 ) -> Dict[str, Any]:
+    market_rows_list = list(market_rows or [])
+    signal_rows_list = list(signal_rows or [])
+    event_scores_list = list(event_scores or [])
+
     merged_rows = merge_market_and_signal_rows(
-        market_rows=market_rows,
-        signal_rows=signal_rows,
+        market_rows=market_rows_list,
+        signal_rows=signal_rows_list,
     )
 
     row_index = {
@@ -752,7 +1099,7 @@ def build_theme_strength_snapshot(
         for row in merged_rows
     }
 
-    event_aggregates = aggregate_event_scores(event_scores)
+    event_aggregates = aggregate_event_scores(event_scores_list)
 
     theme_tree = theme_universe.get_theme_tree()
 
@@ -783,12 +1130,12 @@ def build_theme_strength_snapshot(
         major_theme_scores.append(major_score)
 
     major_theme_scores.sort(
-        key=lambda item: safe_float(item.get("composite_score")),
+        key=lambda item: safe_float(item.get("today_score")),
         reverse=True,
     )
 
     subtheme_scores.sort(
-        key=lambda item: safe_float(item.get("composite_score")),
+        key=lambda item: safe_float(item.get("today_score")),
         reverse=True,
     )
 
@@ -798,11 +1145,12 @@ def build_theme_strength_snapshot(
         "module_version": MODULE_VERSION,
         "research_mode": RESEARCH_MODE,
         "generated_at": utc_iso(),
+        "score_schema": "major_today_7day_subtheme_reason_v1",
         "input": {
-            "market_row_count": len(list(market_rows or [])) if market_rows is not None else 0,
-            "signal_row_count": len(list(signal_rows or [])) if signal_rows is not None else 0,
+            "market_row_count": len(market_rows_list),
+            "signal_row_count": len(signal_rows_list),
             "merged_symbol_count": len(merged_rows),
-            "event_score_count": len(list(event_scores or [])) if event_scores is not None else 0,
+            "event_score_count": len(event_scores_list),
         },
         "summary": {
             "major_theme_count": len(major_theme_scores),
@@ -810,12 +1158,12 @@ def build_theme_strength_snapshot(
             "hot_major_themes": [
                 item["major_display_name"]
                 for item in major_theme_scores
-                if safe_float(item.get("composite_score")) >= 70
+                if safe_float(item.get("today_score")) >= 70
             ][:10],
             "hot_subthemes": [
                 item["subtheme_name"]
                 for item in subtheme_scores
-                if safe_float(item.get("composite_score")) >= 70
+                if safe_float(item.get("today_score")) >= 70
             ][:15],
             "top_major_theme": major_theme_scores[0] if major_theme_scores else None,
             "top_subtheme": subtheme_scores[0] if subtheme_scores else None,
@@ -823,11 +1171,11 @@ def build_theme_strength_snapshot(
         "major_themes": major_theme_scores,
         "subthemes": subtheme_scores,
         "methodology": {
-            "major_view": "大行业蓝白热力图",
-            "subtheme_view": "点击大行业后展示细分行业热力图",
-            "score_formula": "主题分 = 行情均分45% + 扩散度15% + 龙头强度15% + 成交量确认10% + 事件分10% + 风险调整5%",
-            "event_note": "event_scores 当前可由规则或 AI 生成，后续接东方财富资讯后写入。",
-            "ui_note": "分数越高蓝色越深；负面风险可用灰色或淡红提示。",
+            "major_view": "上方大方向蓝白热力图，每个方格显示今日分和7天分。",
+            "subtheme_view": "点击大方向后，下方展示细分板块：今日分、7天分、变化、原因、股票。",
+            "today_score_formula": "今日分 = 行情均分45% + 扩散度15% + 龙头强度15% + 成交量确认10% + 事件分10% + 风险调整5%",
+            "seven_day_score_note": "当前7天分为估算版；接入东方财富资讯和7天事件库后替换为真实7天事件分。",
+            "ui_note": "分数越高蓝色越深；分数低用灰白；风险高可用淡红边框提示。",
         },
     }
 
@@ -862,6 +1210,8 @@ def demo_market_rows() -> List[Dict[str, Any]]:
         {"symbol": "VRT", "price": 94.0, "change_pct": 4.5, "volume_ratio": 2.1, "score": 82, "direction": "偏强"},
         {"symbol": "LLY", "price": 890.0, "change_pct": -0.8, "volume_ratio": 0.9, "score": 48, "direction": "中性"},
         {"symbol": "RKLB", "price": 8.2, "change_pct": 5.1, "volume_ratio": 2.4, "score": 80, "direction": "偏强"},
+        {"symbol": "AA", "price": 38.2, "change_pct": -1.1, "volume_ratio": 0.8, "score": 42, "direction": "偏弱"},
+        {"symbol": "ALB", "price": 95.4, "change_pct": -2.3, "volume_ratio": 0.7, "score": 35, "direction": "偏弱"},
     ]
 
 
@@ -896,21 +1246,30 @@ def main() -> None:
 
     print(json.dumps(snapshot["summary"], ensure_ascii=False, indent=2))
     print()
-    print("大行业 Top 5：")
+    print("大方向 Top 5：")
     for item in snapshot["major_themes"][:5]:
         print(
             item["major_display_name"],
-            item["composite_score"],
-            item["heatmap"]["label"],
+            "今日",
+            item["today_points_text"],
+            "7天",
+            item["seven_day_points_text"],
+            item["score_change_label"],
+            item["main_reason"],
         )
 
     print()
-    print("细分主题 Top 10：")
+    print("细分板块 Top 10：")
     for item in snapshot["subthemes"][:10]:
         print(
             item["subtheme_name"],
-            item["composite_score"],
-            item["heatmap"]["label"],
+            "今日",
+            item["today_points_text"],
+            "7天",
+            item["seven_day_points_text"],
+            item["score_change_label"],
+            item["symbols_text"],
+            item["today_reason"],
         )
 
 
