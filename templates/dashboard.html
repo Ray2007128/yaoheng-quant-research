@@ -88,6 +88,13 @@
 
             <div
                 class="menu-item"
+                onclick="showView('storage', this)"
+            >
+                存储管理
+            </div>
+
+            <div
+                class="menu-item"
                 onclick="showView('decision', this)"
             >
                 决策中心
@@ -1237,6 +1244,288 @@
                     </tbody>
 
                 </table>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- 存储管理 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-storage"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <div class="decision-header">
+
+                    <div>
+
+                        <h2>
+                            Railway Volume 存储管理
+                        </h2>
+
+                        <p id="storageStatusMessage">
+                            状态：等待加载
+                        </p>
+
+                        <p
+                            id="storageGeneratedAt"
+                            class="research-note"
+                        >
+                            最近扫描时间：--
+                        </p>
+
+                    </div>
+
+                    <div>
+
+                        <button
+                            class="gray"
+                            onclick="loadStorageStatus()"
+                        >
+                            刷新存储状态
+                        </button>
+
+                        <button
+                            class="purple"
+                            onclick="writeStorageStatus()"
+                        >
+                            写入 storage_status.json
+                        </button>
+
+                        <button
+                            class="gray"
+                            onclick="dryRunStorageCleanup()"
+                        >
+                            清理预演
+                        </button>
+
+                    </div>
+
+                </div>
+
+                <p class="research-note">
+                    当前页面只用于 Railway /app/data 热数据盘治理。现阶段只展示扫描结果和清理计划，不开放真实删除，避免误删关键研究数据。
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+
+                    <p>
+                        data 目录占用
+                    </p>
+
+                    <h2 id="storageDataSize">
+                        --
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        磁盘使用率
+                    </p>
+
+                    <h2 id="storageUsedPct">
+                        --
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        可用空间
+                    </p>
+
+                    <h2 id="storageFreeSize">
+                        --
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        风险等级
+                    </p>
+
+                    <h2
+                        id="storageWarningLevel"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+
+                    <p>
+                        清理候选文件
+                    </p>
+
+                    <h2 id="storageCandidateCount">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        预计可释放
+                    </p>
+
+                    <h2 id="storageCandidateSize">
+                        --
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        保护目录数量
+                    </p>
+
+                    <h2 id="storageProtectedCount">
+                        0
+                    </h2>
+
+                </div>
+
+
+                <div class="card">
+
+                    <p>
+                        保留规则数量
+                    </p>
+
+                    <h2 id="storageRuleCount">
+                        0
+                    </h2>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    存储治理原则
+                </h2>
+
+                <div
+                    class="summary-box"
+                    id="storagePolicySummary"
+                >
+
+                    <div class="summary-item">
+                        原始数据短期保留，研究结论长期保留。
+                    </div>
+
+                    <div class="summary-item">
+                        长期保留：模拟持仓、每日决策、Alpha 表现、回测结果、市场状态、组合净值和复盘结论。
+                    </div>
+
+                    <div class="summary-item">
+                        短期保留：实时信号快照、盘中 history、运行日志、临时文件和旧备份。
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    目录占用排行
+                </h2>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>目录</th>
+                                <th>大小</th>
+                                <th>文件数</th>
+                                <th>子目录数</th>
+                                <th>是否保护</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="storageDirectoryTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    清理候选预览
+                </h2>
+
+                <p
+                    id="storageCleanupHint"
+                    class="research-note"
+                >
+                    当前只展示候选，不会真实删除。真实清理接口后续会在确认安全后单独接入。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>文件</th>
+                                <th>大小</th>
+                                <th>年龄</th>
+                                <th>规则</th>
+                                <th>原因</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="storageCleanupTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
 
             </section>
 

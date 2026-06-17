@@ -68,6 +68,7 @@ function showView(name, element) {
     if (element) element.classList.add("active");
 
     if (name === "history") loadHistoryDashboard();
+    if (name === "storage") loadStorageStatus();
     if (name === "realtime-decision") loadRealtimeDecisions();
     if (name === "portfolio") loadSimulatedPortfolio();
     if (name === "research") loadHistoricalResearch();
@@ -2539,6 +2540,323 @@ async function loadSimulatedPortfolio() {
 }
 
 
+
+/* ==========================================================
+   加载 Railway Volume / data 存储管理
+
+   当前阶段：
+   1. 只展示存储状态和清理计划
+   2. 允许写入 storage_status.json
+   3. 允许 dry-run 清理预演
+   4. 不开放真实删除，避免误删关键研究数据
+   ========================================================== */
+
+function storageBytesText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    if (number >= 1024 * 1024 * 1024) {
+        return `${(number / 1024 / 1024 / 1024).toFixed(2)} GB`;
+    }
+
+    if (number >= 1024 * 1024) {
+        return `${(number / 1024 / 1024).toFixed(2)} MB`;
+    }
+
+    if (number >= 1024) {
+        return `${(number / 1024).toFixed(2)} KB`;
+    }
+
+    return `${number} B`;
+}
+
+function storageWarningBadgeClass(value) {
+    const level = String(value || "").toLowerCase();
+
+    if (level === "critical") {
+        return "red";
+    }
+
+    if (level === "warning") {
+        return "amber";
+    }
+
+    if (level === "normal") {
+        return "green";
+    }
+
+    return "blue";
+}
+
+function storageWarningText(value) {
+    const level = String(value || "").toLowerCase();
+
+    if (level === "critical") {
+        return "严重";
+    }
+
+    if (level === "warning") {
+        return "警告";
+    }
+
+    if (level === "normal") {
+        return "正常";
+    }
+
+    return "未知";
+}
+
+function storageProtectedText(value) {
+    return value === true ? "保护" : "可治理";
+}
+
+function storageProtectedBadgeClass(value) {
+    return value === true ? "green" : "blue";
+}
+
+function storageCandidateTotalBytes(candidates) {
+    return asArray(candidates).reduce((total, item) => {
+        return total + Number(item.size_bytes || 0);
+    }, 0);
+}
+
+function renderStorageDirectoryTable(rows) {
+    const table = document.getElementById("storageDirectoryTable");
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    const cleanRows = asArray(rows);
+
+    if (cleanRows.length === 0) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="5">
+                    暂无目录占用数据
+                </td>
+            </tr>
+        `;
+        return;
+    }
+
+    cleanRows.forEach(item => {
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(item.path || "--")}</strong>
+                </td>
+                <td>${esc(storageBytesText(item.size_bytes))}</td>
+                <td>${esc(item.file_count ?? 0)}</td>
+                <td>${esc(item.directory_count ?? 0)}</td>
+                <td>
+                    <span class="badge ${storageProtectedBadgeClass(item.protected)}">
+                        ${esc(storageProtectedText(item.protected))}
+                    </span>
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function renderStorageCleanupTable(candidates) {
+    const table = document.getElementById("storageCleanupTable");
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    const cleanCandidates = asArray(candidates);
+
+    if (cleanCandidates.length === 0) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="5">
+                    当前暂无清理候选。可能是 data 目录较干净，或文件尚未超过保留期限。
+                </td>
+            </tr>
+        `;
+        return;
+    }
+
+    cleanCandidates.forEach(item => {
+        table.innerHTML += `
+            <tr>
+                <td class="expr">${esc(item.path || "--")}</td>
+                <td>${esc(storageBytesText(item.size_bytes))}</td>
+                <td>${esc(item.age_days ?? "--")} 天</td>
+                <td>
+                    <span class="badge blue">
+                        ${esc(item.rule_name || "--")}
+                    </span>
+                </td>
+                <td>${esc(item.reason || "--")}</td>
+            </tr>
+        `;
+    });
+}
+
+async function loadStorageStatus() {
+    const data = await fetchJsonSingleFlight(
+        "/api/storage/status?max_candidates=120",
+        {
+            timeoutMs: 45000
+        }
+    );
+
+    if (data.ok === false) {
+        setText(
+            "storageStatusMessage",
+            `状态：读取存储状态失败：${data.message || "--"}`
+        );
+
+        setText(
+            "storageGeneratedAt",
+            `最近扫描时间：--`
+        );
+
+        renderStorageDirectoryTable([]);
+        renderStorageCleanupTable([]);
+
+        return;
+    }
+
+    const candidates = asArray(data.cleanup_candidates);
+    const topDirectories = asArray(data.top_directories);
+    const protectedPaths = asArray(data.protected_paths);
+    const rules = asArray(data.retention_rules);
+
+    const usedPct = data.filesystem_used_pct;
+
+    setText(
+        "storageStatusMessage",
+        `状态：${data.warning_message || "存储状态读取成功"}`
+    );
+
+    setText(
+        "storageGeneratedAt",
+        `最近扫描时间：${friendlyTime(data.generated_at, "--")}`
+    );
+
+    setText(
+        "storageDataSize",
+        storageBytesText(data.total_size_bytes)
+    );
+
+    setText(
+        "storageUsedPct",
+        usedPct === null || usedPct === undefined
+            ? "--"
+            : `${usedPct}%`
+    );
+
+    setText(
+        "storageFreeSize",
+        storageBytesText(data.filesystem_free_bytes)
+    );
+
+    const warningElement = document.getElementById("storageWarningLevel");
+    if (warningElement) {
+        warningElement.innerHTML = `
+            <span class="badge ${storageWarningBadgeClass(data.warning_level)}">
+                ${esc(storageWarningText(data.warning_level))}
+            </span>
+        `;
+    }
+
+    setText(
+        "storageCandidateCount",
+        candidates.length
+    );
+
+    setText(
+        "storageCandidateSize",
+        storageBytesText(storageCandidateTotalBytes(candidates))
+    );
+
+    setText(
+        "storageProtectedCount",
+        protectedPaths.length
+    );
+
+    setText(
+        "storageRuleCount",
+        rules.length
+    );
+
+    renderStorageDirectoryTable(topDirectories);
+    renderStorageCleanupTable(candidates);
+}
+
+async function writeStorageStatus() {
+    await runAdminAction("/api/storage/write-status", async () => {
+        const data = await fetchAdminJson(
+            "/api/storage/write-status",
+            {
+                method: "POST",
+                timeoutMs: 45000
+            }
+        );
+
+        alert(data.message || "storage_status.json 写入请求已完成");
+
+        await loadStorageStatus();
+
+        return data;
+    });
+}
+
+async function dryRunStorageCleanup() {
+    await runAdminAction("/api/storage/cleanup-dry-run", async () => {
+        const data = await fetchAdminJson(
+            "/api/storage/cleanup-dry-run?limit=300",
+            {
+                method: "POST",
+                timeoutMs: 45000
+            }
+        );
+
+        if (data.ok === false) {
+            alert(data.message || "存储清理 dry-run 失败");
+            return data;
+        }
+
+        const deletedBytes = storageBytesText(data.deleted_bytes || 0);
+        const candidateCount = asArray(data.candidates).length;
+
+        alert(
+            "清理预演完成，不会真实删除文件。\\n\\n"
+            + `候选文件数：${candidateCount}\\n`
+            + `预演删除文件数：${data.deleted_files || 0}\\n`
+            + `预演可释放：${deletedBytes}`
+        );
+
+        renderStorageCleanupTable(asArray(data.candidates));
+
+        setText(
+            "storageCandidateCount",
+            candidateCount
+        );
+
+        setText(
+            "storageCandidateSize",
+            storageBytesText(storageCandidateTotalBytes(data.candidates))
+        );
+
+        return data;
+    });
+}
+
+
+
+
 /* ==========================================================
    页面初始化与自动刷新
    ========================================================== */
@@ -2553,6 +2871,7 @@ async function initializeDashboard() {
         loadMarketData(),
         loadSignals(),
         loadHistoryDashboard(),
+        loadStorageStatus(),
         loadDecisionCenter(),
         loadRealtimeDecisions(),
         loadSimulatedPortfolio()
@@ -2587,4 +2906,5 @@ window.addEventListener("DOMContentLoaded", () => {
     scheduleSafeInterval(loadHistoryBackfillStatus, 15000);
     scheduleSafeInterval(loadSignalStoreStatus, 15000);
     scheduleSafeInterval(loadRecentSignalHistory, 60000);
+    scheduleSafeInterval(loadStorageStatus, 120000);
 });
