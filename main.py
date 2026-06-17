@@ -27,6 +27,7 @@ from alpha_mutator import AlphaMutator
 import history_backfill
 import historical_research
 import decision_engine
+import event_scoring_engine
 import market_data
 import market_signal
 import realtime_decision_overlay
@@ -620,6 +621,526 @@ def public_market_stream_status():
 
 
 # ============================================================
+# 事件评分引擎兼容层
+#
+# 说明：
+# - event_scoring_engine 是新模块，后续可能继续扩展函数名。
+# - main.py 这里做兼容调用，避免因为事件模块内部函数名小调整导致整站启动失败。
+# - 返回给 theme_strength_engine 的 event_scores 始终保持 list。
+# ============================================================
+
+def event_engine_status_payload():
+    try:
+        module_version = getattr(
+            event_scoring_engine,
+            "MODULE_VERSION",
+            "--"
+        )
+
+        research_mode = getattr(
+            event_scoring_engine,
+            "RESEARCH_MODE",
+            "simulation_only"
+        )
+
+        return {
+            "enabled":
+                True,
+
+            "module_version":
+                module_version,
+
+            "research_mode":
+                research_mode,
+
+            "message":
+                "事件评分引擎已接入；完整事件分请调用 /api/events/scores"
+        }
+
+    except Exception as exc:
+        return {
+            "enabled":
+                False,
+
+            "module_version":
+                "--",
+
+            "research_mode":
+                "simulation_only",
+
+            "message":
+                "事件评分引擎状态读取失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+def normalize_event_score_rows(
+    payload
+):
+    if payload is None:
+        return []
+
+    if isinstance(
+        payload,
+        list
+    ):
+        return payload
+
+    if not isinstance(
+        payload,
+        dict
+    ):
+        return []
+
+    for key in [
+        "event_scores",
+        "theme_event_scores",
+        "rows",
+        "scores",
+        "active_scores"
+    ]:
+        value = payload.get(
+            key
+        )
+
+        if isinstance(
+            value,
+            list
+        ):
+            return value
+
+    return []
+
+
+def build_current_event_scores_for_theme_engine(
+    max_age_hours=168
+):
+    try:
+        if hasattr(
+            event_scoring_engine,
+            "get_active_theme_event_scores"
+        ):
+            return normalize_event_score_rows(
+                event_scoring_engine
+                .get_active_theme_event_scores(
+                    max_age_hours=
+                        max_age_hours
+                )
+            )
+
+        if hasattr(
+            event_scoring_engine,
+            "build_event_score_snapshot"
+        ):
+            return normalize_event_score_rows(
+                event_scoring_engine
+                .build_event_score_snapshot(
+                    max_age_hours=
+                        max_age_hours,
+
+                    persist=
+                        False
+                )
+            )
+
+        if hasattr(
+            event_scoring_engine,
+            "get_latest_event_score_snapshot"
+        ):
+            return normalize_event_score_rows(
+                event_scoring_engine
+                .get_latest_event_score_snapshot()
+            )
+
+        if hasattr(
+            event_scoring_engine,
+            "get_latest_event_scores"
+        ):
+            return normalize_event_score_rows(
+                event_scoring_engine
+                .get_latest_event_scores()
+            )
+
+        if hasattr(
+            event_scoring_engine,
+            "aggregate_theme_event_scores"
+        ):
+            return normalize_event_score_rows(
+                event_scoring_engine
+                .aggregate_theme_event_scores(
+                    events=
+                        []
+                )
+            )
+
+        return []
+
+    except Exception as exc:
+        print(
+            ">>> 事件评分读取异常：",
+            repr(
+                exc
+            )
+        )
+
+        return []
+
+
+def build_events_score_snapshot(
+    max_age_hours=168,
+    persist=False
+):
+    try:
+        if hasattr(
+            event_scoring_engine,
+            "build_event_score_snapshot"
+        ):
+            return event_scoring_engine.build_event_score_snapshot(
+                max_age_hours=
+                    max_age_hours,
+
+                persist=
+                    persist
+            )
+
+        if hasattr(
+            event_scoring_engine,
+            "get_latest_event_score_snapshot"
+        ):
+            return event_scoring_engine.get_latest_event_score_snapshot()
+
+        if hasattr(
+            event_scoring_engine,
+            "get_latest_event_scores"
+        ):
+            rows = (
+                event_scoring_engine
+                .get_latest_event_scores()
+            )
+
+            return {
+                "ok":
+                    True,
+
+                "module":
+                    "event_scoring_engine",
+
+                "module_version":
+                    getattr(
+                        event_scoring_engine,
+                        "MODULE_VERSION",
+                        "--"
+                    ),
+
+                "research_mode":
+                    "simulation_only",
+
+                "message":
+                    "事件评分读取成功",
+
+                "event_scores":
+                    normalize_event_score_rows(
+                        rows
+                    )
+            }
+
+        if hasattr(
+            event_scoring_engine,
+            "aggregate_theme_event_scores"
+        ):
+            rows = (
+                event_scoring_engine
+                .aggregate_theme_event_scores(
+                    events=
+                        []
+                )
+            )
+
+            return {
+                "ok":
+                    True,
+
+                "module":
+                    "event_scoring_engine",
+
+                "module_version":
+                    getattr(
+                        event_scoring_engine,
+                        "MODULE_VERSION",
+                        "--"
+                    ),
+
+                "research_mode":
+                    "simulation_only",
+
+                "message":
+                    "事件评分聚合成功；当前暂无事件输入",
+
+                "event_scores":
+                    normalize_event_score_rows(
+                        rows
+                    )
+            }
+
+        return {
+            "ok":
+                False,
+
+            "module":
+                "event_scoring_engine",
+
+            "module_version":
+                getattr(
+                    event_scoring_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "research_mode":
+                "simulation_only",
+
+            "message":
+                "event_scoring_engine 暂未暴露可调用的事件评分快照函数",
+
+            "event_scores":
+                []
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "module":
+                "event_scoring_engine",
+
+            "module_version":
+                getattr(
+                    event_scoring_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "research_mode":
+                "simulation_only",
+
+            "message":
+                "事件评分快照生成失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "event_scores":
+                []
+        }
+
+
+def build_manual_event_payload(
+    payload: EventManualRequest
+):
+    content = (
+        payload.content
+        or
+        payload.title
+        or
+        ""
+    )
+
+    return {
+        "title":
+            payload.title,
+
+        "content":
+            content,
+
+        "summary":
+            content,
+
+        "source":
+            payload.source
+            or
+            "manual",
+
+        "url":
+            payload.url,
+
+        "published_at":
+            payload.published_at,
+
+        "symbols":
+            payload.symbols
+            or
+            [],
+
+        "major_theme_id":
+            payload.major_theme_id,
+
+        "subtheme_id":
+            payload.subtheme_id,
+
+        "force_direction":
+            payload.force_direction,
+
+        "force_intensity":
+            payload.force_intensity
+    }
+
+
+def score_manual_event_payload(
+    payload: EventManualRequest,
+    persist=True
+):
+    event = (
+        build_manual_event_payload(
+            payload
+        )
+    )
+
+    try:
+        if hasattr(
+            event_scoring_engine,
+            "score_manual_event"
+        ):
+            return event_scoring_engine.score_manual_event(
+                event=
+                    event,
+
+                persist=
+                    persist
+            )
+
+        if hasattr(
+            event_scoring_engine,
+            "add_manual_event"
+        ):
+            return event_scoring_engine.add_manual_event(
+                event=
+                    event,
+
+                persist=
+                    persist
+            )
+
+        if hasattr(
+            event_scoring_engine,
+            "score_event"
+        ):
+            result = (
+                event_scoring_engine
+                .score_event(
+                    event
+                )
+            )
+
+            return {
+                "ok":
+                    True,
+
+                "message":
+                    "手动事件评分完成",
+
+                "event":
+                    event,
+
+                "result":
+                    result
+            }
+
+        if hasattr(
+            event_scoring_engine,
+            "score_event_text"
+        ):
+            result = (
+                event_scoring_engine
+                .score_event_text(
+                    event.get(
+                        "content",
+                        ""
+                    )
+                )
+            )
+
+            return {
+                "ok":
+                    True,
+
+                "message":
+                    "手动事件文本评分完成",
+
+                "event":
+                    event,
+
+                "result":
+                    result
+            }
+
+        if hasattr(
+            event_scoring_engine,
+            "aggregate_theme_event_scores"
+        ):
+            rows = (
+                event_scoring_engine
+                .aggregate_theme_event_scores(
+                    events=
+                        [
+                            event
+                        ]
+                )
+            )
+
+            return {
+                "ok":
+                    True,
+
+                "message":
+                    "手动事件已完成主题聚合评分",
+
+                "event":
+                    event,
+
+                "event_scores":
+                    normalize_event_score_rows(
+                        rows
+                    )
+            }
+
+        return {
+            "ok":
+                False,
+
+            "message":
+                "event_scoring_engine 暂未暴露手动事件评分函数",
+
+            "event":
+                event
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "手动事件评分失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "event":
+                event
+        }
+
+
+
+# ============================================================
 # 实时控制请求体
 # ============================================================
 
@@ -629,6 +1150,40 @@ class RealtimeControlRequest(
     client_id: str = ""
 
     token: str = ""
+
+
+# ============================================================
+# 事件评分请求体
+#
+# 仅用于研究模拟：
+# - 手动录入一条资讯 / 事件文本
+# - 后端调用 event_scoring_engine 做方向、持续时间、衰减和主题聚合
+# - 不执行真实交易
+# ============================================================
+
+class EventManualRequest(
+    BaseModel
+):
+    title: str = ""
+
+    content: str = ""
+
+    source: str = "manual"
+
+    url: str = ""
+
+    published_at: str = ""
+
+    symbols: list[str] = []
+
+    major_theme_id: str = ""
+
+    subtheme_id: str = ""
+
+    force_direction: str = ""
+
+    force_intensity: float | None = None
+
 
 
 # ============================================================
@@ -3527,6 +4082,13 @@ def themes_strength(
             .get_signal_snapshot()
         )
 
+        event_scores = (
+            build_current_event_scores_for_theme_engine(
+                max_age_hours=
+                    168
+            )
+        )
+
         snapshot = (
             theme_strength_engine
             .build_theme_strength_snapshot(
@@ -3537,7 +4099,7 @@ def themes_strength(
                     signal_rows,
 
                 event_scores=
-                    [],
+                    event_scores,
 
                 persist=
                     persist
@@ -3545,10 +4107,16 @@ def themes_strength(
         )
 
         snapshot[
+            "event_score_count"
+        ] = len(
+            event_scores
+        )
+
+        snapshot[
             "message"
         ] = (
-            "主题强度评分读取成功。当前版本只使用行情与市场信号；"
-            "7 日资讯事件分后续接入。"
+            "主题强度评分读取成功。当前版本已尝试接入事件评分；"
+            "若 event_score_count 为 0，说明资讯事件分尚未生成或已衰减失效。"
         )
 
         return JSONResponse(
@@ -3685,6 +4253,88 @@ def themes_symbol_lookup(
                 []
         })
 
+
+
+# ============================================================
+# API：资讯事件评分
+#
+# 目的：
+# - 把新闻 / 事件转换为可衰减、可解释、可聚合的主题事件分。
+# - 当前仅用于研究模拟，不构成任何真实交易建议。
+# ============================================================
+
+@app.get(
+    "/api/events/scores"
+)
+def events_scores(
+    max_age_hours: int = 168,
+    persist: bool = False
+):
+    clean_max_age_hours = max(
+        1,
+
+        min(
+            safe_int(
+                max_age_hours,
+                168
+            ),
+
+            720
+        )
+    )
+
+    return JSONResponse(
+        build_events_score_snapshot(
+            max_age_hours=
+                clean_max_age_hours,
+
+            persist=
+                persist
+        )
+    )
+
+
+@app.get(
+    "/api/events/latest"
+)
+def events_latest():
+    return JSONResponse(
+        build_events_score_snapshot(
+            max_age_hours=
+                168,
+
+            persist=
+                False
+        )
+    )
+
+
+@app.post(
+    "/api/events/manual"
+)
+def events_manual(
+    payload: EventManualRequest,
+    request: Request,
+    persist: bool = True
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    return JSONResponse(
+        score_manual_event_payload(
+            payload=
+                payload,
+
+            persist=
+                persist
+        )
+    )
 
 
 # ============================================================
@@ -3834,9 +4484,19 @@ def system_status():
             "theme_coverage_audit_version":
                 theme_coverage_audit.MODULE_VERSION,
 
+            "event_scoring_engine_version":
+                getattr(
+                    event_scoring_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
             "message":
-                "行业主题分层、主题强度评分与主题覆盖审计模块已接入；完整数据请调用 /api/themes/universe、/api/themes/strength 和 /api/themes/coverage-audit"
+                "行业主题分层、主题强度评分、主题覆盖审计与事件评分模块已接入；完整数据请调用 /api/themes/universe、/api/themes/strength、/api/themes/coverage-audit 和 /api/events/scores"
         },
+
+        "event_scoring_engine":
+            event_engine_status_payload(),
 
         "stats":
             runtime_stats

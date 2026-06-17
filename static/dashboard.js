@@ -17,6 +17,7 @@
 let cachedCandidates = [];
 let cachedThemeStrength = null;
 let cachedThemeCoverageAudit = null;
+let cachedThemeEventScores = null;
 let selectedMajorThemeId = null;
 let selectedSubthemeId = null;
 
@@ -1154,6 +1155,232 @@ function themeCoverageMajorText(majorThemeId) {
     ].join(" ｜ ");
 }
 
+/* ==========================================================
+   事件评分状态
+
+   对应后端：
+   /api/events/scores
+
+   设计目标：
+   1. 不让热力图误以为资讯分已经完全接入。
+   2. 明确显示当前事件分数量、有效窗口、最近事件时间。
+   3. 如果事件接口暂时失败，不影响行情热力图和覆盖审计。
+   ========================================================== */
+
+function getThemeEventRows() {
+    if (!cachedThemeEventScores) {
+        return [];
+    }
+
+    return (
+        asArray(cachedThemeEventScores.active_event_scores)
+        .concat(asArray(cachedThemeEventScores.event_scores))
+        .concat(asArray(cachedThemeEventScores.scores))
+        .concat(asArray(cachedThemeEventScores.rows))
+        .concat(asArray(cachedThemeEventScores.events))
+    );
+}
+
+function getThemeEventSummary() {
+    if (!cachedThemeEventScores || typeof cachedThemeEventScores !== "object") {
+        return {};
+    }
+
+    return cachedThemeEventScores.summary || cachedThemeEventScores.status || {};
+}
+
+function themeEventNumber(value, fallback = 0) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return fallback;
+    }
+
+    return number;
+}
+
+function themeEventStatusText() {
+    if (!cachedThemeEventScores) {
+        return "事件评分：未接入或读取失败，当前热力图主要依赖行情分。";
+    }
+
+    if (cachedThemeEventScores.ok === false) {
+        return `事件评分：读取失败｜${cachedThemeEventScores.message || "--"}`;
+    }
+
+    const rows = getThemeEventRows();
+    const summary = getThemeEventSummary();
+
+    const activeCount = (
+        summary.active_event_count
+        ?? summary.active_count
+        ?? cachedThemeEventScores.active_event_count
+        ?? cachedThemeEventScores.active_count
+        ?? rows.length
+    );
+
+    const expiredCount = (
+        summary.expired_event_count
+        ?? summary.expired_count
+        ?? cachedThemeEventScores.expired_event_count
+        ?? cachedThemeEventScores.expired_count
+        ?? 0
+    );
+
+    if (Number(activeCount || 0) <= 0) {
+        return "事件评分：暂无有效事件分，当前热力图主要依赖行情分。";
+    }
+
+    return `事件评分：已接入｜有效事件 ${activeCount} 条｜过期事件 ${expiredCount} 条`;
+}
+
+function themeEventWindowText() {
+    const summary = getThemeEventSummary();
+
+    const halfLifeHours = (
+        summary.default_half_life_hours
+        ?? summary.half_life_hours
+        ?? cachedThemeEventScores?.default_half_life_hours
+        ?? cachedThemeEventScores?.half_life_hours
+        ?? "--"
+    );
+
+    const maxAgeHours = (
+        summary.default_max_age_hours
+        ?? summary.max_age_hours
+        ?? cachedThemeEventScores?.default_max_age_hours
+        ?? cachedThemeEventScores?.max_age_hours
+        ?? "--"
+    );
+
+    return `半衰期 ${halfLifeHours} 小时｜最长有效 ${maxAgeHours} 小时`;
+}
+
+function themeEventLatestTimeText() {
+    const rows = getThemeEventRows();
+
+    const candidates = rows
+        .map(item => (
+            item.event_time
+            || item.published_at
+            || item.created_at
+            || item.updated_at
+            || item.generated_at
+            || item.time
+            || item.timestamp
+        ))
+        .filter(Boolean);
+
+    const summary = getThemeEventSummary();
+
+    const latest = (
+        summary.latest_event_time
+        || summary.latest_event_at
+        || cachedThemeEventScores?.latest_event_time
+        || cachedThemeEventScores?.latest_event_at
+        || candidates[0]
+        || "--"
+    );
+
+    return friendlyTime(latest, "--");
+}
+
+function themeEventImpactModeText() {
+    const summary = getThemeEventSummary();
+
+    const source = (
+        summary.source
+        || summary.event_source
+        || cachedThemeEventScores?.source
+        || cachedThemeEventScores?.event_source
+        || "--"
+    );
+
+    const scoringMode = (
+        summary.scoring_mode
+        || cachedThemeEventScores?.scoring_mode
+        || cachedThemeEventScores?.method
+        || "--"
+    );
+
+    return `来源 ${source}｜评分 ${scoringMode}`;
+}
+
+function ensureThemeEventStatusPanel() {
+    if (document.getElementById("themeEventStatusPanel")) {
+        return;
+    }
+
+    const grid = document.getElementById("majorThemeGrid");
+
+    if (!grid || !grid.parentElement) {
+        return;
+    }
+
+    grid.insertAdjacentHTML(
+        "beforebegin",
+        `
+            <div
+                id="themeEventStatusPanel"
+                class="summary-box"
+            >
+                <div class="summary-item">
+                    <strong>事件评分状态</strong>
+                    <div id="themeEventStatusText">
+                        事件评分：等待加载
+                    </div>
+                </div>
+
+                <div class="summary-item">
+                    <strong>有效窗口</strong>
+                    <div id="themeEventWindowText">
+                        --
+                    </div>
+                </div>
+
+                <div class="summary-item">
+                    <strong>最近事件</strong>
+                    <div id="themeEventLatestTimeText">
+                        --
+                    </div>
+                </div>
+
+                <div class="summary-item">
+                    <strong>事件来源</strong>
+                    <div id="themeEventImpactModeText">
+                        --
+                    </div>
+                </div>
+            </div>
+        `
+    );
+}
+
+function renderThemeEventStatus() {
+    ensureThemeEventStatusPanel();
+
+    setText(
+        "themeEventStatusText",
+        themeEventStatusText()
+    );
+
+    setText(
+        "themeEventWindowText",
+        themeEventWindowText()
+    );
+
+    setText(
+        "themeEventLatestTimeText",
+        themeEventLatestTimeText()
+    );
+
+    setText(
+        "themeEventImpactModeText",
+        themeEventImpactModeText()
+    );
+}
+
+
 function getThemeMajorRows() {
     return asArray(cachedThemeStrength?.major_themes);
 }
@@ -1501,7 +1728,7 @@ function clearThemeGridSelection() {
 }
 
 async function loadThemeGrid() {
-    const [strengthData, coverageData] = await Promise.all([
+    const [strengthData, coverageData, eventData] = await Promise.all([
         fetchJsonSingleFlight(
             "/api/themes/strength",
             {
@@ -1514,6 +1741,13 @@ async function loadThemeGrid() {
             {
                 timeoutMs: 45000
             }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/events/scores",
+            {
+                timeoutMs: 45000
+            }
         )
     ]);
 
@@ -1523,7 +1757,14 @@ async function loadThemeGrid() {
         cachedThemeCoverageAudit = null;
     }
 
+    if (eventData && eventData.ok !== false) {
+        cachedThemeEventScores = eventData;
+    } else {
+        cachedThemeEventScores = eventData || null;
+    }
+
     renderThemeCoverageCards();
+    renderThemeEventStatus();
 
     if (strengthData.ok === false) {
         setText(
@@ -1542,6 +1783,7 @@ async function loadThemeGrid() {
         };
 
         renderThemeCoverageCards();
+        renderThemeEventStatus();
         renderMajorThemeGrid();
         renderSelectedMajorTheme();
 
@@ -1575,15 +1817,18 @@ async function loadThemeGrid() {
         ? `覆盖审计读取失败：${coverageData.message || "--"}`
         : themeCoverageSummaryText();
 
+    const eventMessage = themeEventStatusText();
+
     setText(
         "themeGridMessage",
-        `状态：${strengthData.message || "市场主线热力图读取成功"} ｜ 大方向 ${majorRows.length} 个 ｜ ${coverageMessage}`
+        `状态：${strengthData.message || "市场主线热力图读取成功"} ｜ 大方向 ${majorRows.length} 个 ｜ ${coverageMessage} ｜ ${eventMessage}`
     );
 
     setText(
         "themeGridGeneratedAt",
         `最近评分时间：${friendlyTime(strengthData.generated_at, "--")}`
         + ` ｜ 覆盖审计时间：${friendlyTime(cachedThemeCoverageAudit?.generated_at, "--")}`
+        + ` ｜ 最近事件：${themeEventLatestTimeText()}`
         + (
             coverageSummary.quality_message
                 ? ` ｜ ${coverageSummary.quality_message}`
@@ -1591,6 +1836,7 @@ async function loadThemeGrid() {
         )
     );
 
+    renderThemeEventStatus();
     renderMajorThemeGrid();
     renderSelectedMajorTheme();
 }
