@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
-MODULE_VERSION = "1.0.0"
+MODULE_VERSION = "1.1.0"
 RESEARCH_MODE = "simulation_only"
 
 
@@ -1951,6 +1951,1773 @@ THEME_UNIVERSE: Dict[str, Dict[str, Any]] = {
 }
 
 
+
+# ============================================================
+# 全板块代表股补强层
+#
+# 目的：
+# 1. 保留原有 THEME_UNIVERSE 主结构。
+# 2. 通过补丁方式为每个细分板块补充核心代表股、ETF 和关键词。
+# 3. 避免类似 SPCX 已在 Alpaca 行情池中、但主题体系未归类的问题。
+# 4. core_symbols 用于后续主题覆盖审计判断“核心代表股是否缺失”。
+#
+# 注意：
+# - 这里不删除原有 symbols。
+# - 一个股票可以属于多个主题，例如 VRT、AVGO、COIN、CEG。
+# - 新上市或高热度代表股可以先纳入 core_symbols，再由覆盖审计提示历史不足。
+# ============================================================
+
+REPRESENTATIVE_THEME_PATCHES: Dict[str, Dict[str, Dict[str, Any]]] = {
+    "ai_technology": {
+        "ai_compute": {
+            "core_symbols": [
+                "NVDA",
+                "AMD",
+                "AVGO",
+                "MRVL",
+                "ARM",
+                "SMCI",
+                "DELL",
+            ],
+            "symbols": [
+                "NVDA",
+                "AMD",
+                "AVGO",
+                "MRVL",
+                "ARM",
+                "SMCI",
+                "DELL",
+                "HPE",
+                "MU",
+                "TSM",
+                "ASML",
+            ],
+            "keywords_en": [
+                "GPU",
+                "AI accelerator",
+                "ASIC",
+                "AI cluster",
+                "inference",
+                "training",
+                "Blackwell",
+                "CUDA",
+            ],
+            "keywords_cn": [
+                "AI算力",
+                "GPU集群",
+                "ASIC",
+                "推理算力",
+                "训练算力",
+            ],
+        },
+        "datacenter_power_cooling": {
+            "core_symbols": [
+                "VRT",
+                "ETN",
+                "PWR",
+                "CEG",
+                "VST",
+                "GEV",
+            ],
+            "symbols": [
+                "VRT",
+                "ETN",
+                "PWR",
+                "CEG",
+                "VST",
+                "GEV",
+                "NEE",
+                "DUK",
+                "SO",
+                "HUBB",
+                "EMR",
+                "DLR",
+                "EQIX",
+                "ANET",
+            ],
+            "keywords_en": [
+                "AI power demand",
+                "datacenter electricity",
+                "power equipment",
+                "transformer",
+                "cooling infrastructure",
+            ],
+            "keywords_cn": [
+                "AI用电",
+                "数据中心用电",
+                "电力设备",
+                "变压器",
+                "液冷基础设施",
+            ],
+        },
+        "optical_networking": {
+            "core_symbols": [
+                "ANET",
+                "AVGO",
+                "MRVL",
+                "COHR",
+                "CIEN",
+            ],
+            "symbols": [
+                "ANET",
+                "AVGO",
+                "MRVL",
+                "COHR",
+                "CIEN",
+                "LITE",
+                "CSCO",
+                "JNPR",
+            ],
+            "keywords_en": [
+                "AI networking",
+                "800G",
+                "1.6T",
+                "optical interconnect",
+                "Ethernet switch",
+            ],
+            "keywords_cn": [
+                "AI网络",
+                "800G",
+                "1.6T",
+                "光互联",
+                "以太网交换机",
+            ],
+        },
+        "edge_ai_devices": {
+            "core_symbols": [
+                "AAPL",
+                "QCOM",
+                "MSFT",
+                "GOOGL",
+                "META",
+            ],
+            "symbols": [
+                "AAPL",
+                "QCOM",
+                "MSFT",
+                "GOOGL",
+                "META",
+                "SNAP",
+                "HPQ",
+                "DELL",
+                "ARM",
+                "ON",
+                "NXPI",
+            ],
+            "keywords_en": [
+                "on-device AI",
+                "AI smartphone",
+                "AI laptop",
+                "wearable AI",
+            ],
+            "keywords_cn": [
+                "端侧大模型",
+                "AI手机",
+                "AI电脑",
+                "AI可穿戴",
+            ],
+        },
+        "ai_applications": {
+            "core_symbols": [
+                "MSFT",
+                "GOOGL",
+                "META",
+                "AMZN",
+                "PLTR",
+                "CRM",
+                "NOW",
+            ],
+            "symbols": [
+                "MSFT",
+                "GOOGL",
+                "META",
+                "AMZN",
+                "PLTR",
+                "CRM",
+                "NOW",
+                "ADBE",
+                "SNOW",
+                "DDOG",
+                "NET",
+                "ORCL",
+                "MDB",
+            ],
+            "keywords_en": [
+                "AI agent",
+                "enterprise AI",
+                "copilot",
+                "AI monetization",
+            ],
+            "keywords_cn": [
+                "AI Agent",
+                "企业AI",
+                "Copilot",
+                "AI商业化",
+            ],
+        },
+        "robotics_autonomy": {
+            "core_symbols": [
+                "TSLA",
+                "ISRG",
+                "ROK",
+                "TER",
+                "MBLY",
+                "AUR",
+            ],
+            "symbols": [
+                "TSLA",
+                "ISRG",
+                "ROK",
+                "TER",
+                "SYM",
+                "MBLY",
+                "AUR",
+                "NVDA",
+                "ABBNY",
+                "IRBT",
+                "PATH",
+            ],
+            "keywords_en": [
+                "robotaxi",
+                "humanoid",
+                "Optimus",
+                "factory automation",
+            ],
+            "keywords_cn": [
+                "Robotaxi",
+                "人形机器人",
+                "Optimus",
+                "工厂自动化",
+            ],
+        },
+    },
+
+    "semiconductors_electronics": {
+        "chip_design": {
+            "core_symbols": [
+                "NVDA",
+                "AMD",
+                "AVGO",
+                "QCOM",
+                "MRVL",
+                "TXN",
+                "ADI",
+                "NXPI",
+            ],
+            "symbols": [
+                "NVDA",
+                "AMD",
+                "AVGO",
+                "QCOM",
+                "MRVL",
+                "TXN",
+                "ADI",
+                "MCHP",
+                "NXPI",
+                "ARM",
+                "ON",
+                "MPWR",
+            ],
+            "keywords_en": [
+                "ASIC",
+                "AI ASIC",
+                "custom silicon",
+                "network chip",
+                "analog semiconductor",
+            ],
+            "keywords_cn": [
+                "AI ASIC",
+                "定制芯片",
+                "网络芯片",
+                "模拟半导体",
+            ],
+        },
+        "foundry_manufacturing": {
+            "core_symbols": [
+                "TSM",
+                "INTC",
+                "GFS",
+                "UMC",
+            ],
+            "symbols": [
+                "TSM",
+                "INTC",
+                "UMC",
+                "GFS",
+                "ASX",
+                "SMH",
+                "SOXX",
+            ],
+            "keywords_en": [
+                "foundry capacity",
+                "advanced node",
+                "CoWoS",
+                "chip manufacturing",
+            ],
+            "keywords_cn": [
+                "晶圆产能",
+                "先进制程",
+                "CoWoS",
+                "芯片制造",
+            ],
+        },
+        "semicap_equipment": {
+            "core_symbols": [
+                "ASML",
+                "AMAT",
+                "LRCX",
+                "KLAC",
+            ],
+            "symbols": [
+                "ASML",
+                "AMAT",
+                "LRCX",
+                "KLAC",
+                "TER",
+                "ACLS",
+                "ONTO",
+                "MKSI",
+            ],
+            "keywords_en": [
+                "EUV",
+                "semicap",
+                "wafer fab equipment",
+                "inspection equipment",
+            ],
+            "keywords_cn": [
+                "EUV",
+                "半导体资本开支",
+                "晶圆厂设备",
+                "检测设备",
+            ],
+        },
+        "memory_storage": {
+            "core_symbols": [
+                "MU",
+                "WDC",
+                "STX",
+            ],
+            "symbols": [
+                "MU",
+                "WDC",
+                "STX",
+                "SIMO",
+                "NVDA",
+                "AVGO",
+            ],
+            "keywords_en": [
+                "HBM",
+                "DRAM pricing",
+                "NAND pricing",
+                "AI memory",
+            ],
+            "keywords_cn": [
+                "HBM",
+                "DRAM涨价",
+                "NAND涨价",
+                "AI存储",
+            ],
+        },
+        "materials_packaging": {
+            "core_symbols": [
+                "ENTG",
+                "AMKR",
+                "COHR",
+                "TSM",
+            ],
+            "symbols": [
+                "ENTG",
+                "COHR",
+                "AMKR",
+                "TSM",
+                "ASX",
+                "CCMP",
+                "ACLS",
+            ],
+            "keywords_en": [
+                "advanced packaging",
+                "CoWoS",
+                "HBM packaging",
+                "semiconductor chemicals",
+            ],
+            "keywords_cn": [
+                "先进封装",
+                "CoWoS",
+                "HBM封装",
+                "半导体化学品",
+            ],
+        },
+    },
+
+    "resources_metals": {
+        "copper": {
+            "core_symbols": [
+                "FCX",
+                "SCCO",
+                "TECK",
+                "BHP",
+                "RIO",
+            ],
+            "symbols": [
+                "FCX",
+                "SCCO",
+                "TECK",
+                "BHP",
+                "RIO",
+                "HBM",
+                "COPX",
+                "CPER",
+            ],
+            "keywords_en": [
+                "copper deficit",
+                "grid copper demand",
+                "AI power copper",
+            ],
+            "keywords_cn": [
+                "铜短缺",
+                "电网铜需求",
+                "AI电力铜需求",
+            ],
+        },
+        "gold": {
+            "core_symbols": [
+                "GLD",
+                "NEM",
+                "GOLD",
+                "AEM",
+            ],
+            "symbols": [
+                "NEM",
+                "GOLD",
+                "AEM",
+                "AU",
+                "GFI",
+                "KGC",
+                "GLD",
+                "IAU",
+                "GDX",
+                "GDXJ",
+            ],
+            "keywords_en": [
+                "gold ETF inflow",
+                "central bank gold",
+                "real rates",
+            ],
+            "keywords_cn": [
+                "黄金ETF流入",
+                "央行购金",
+                "实际利率",
+            ],
+        },
+        "silver": {
+            "core_symbols": [
+                "SLV",
+                "PAAS",
+                "AG",
+                "HL",
+            ],
+            "symbols": [
+                "PAAS",
+                "AG",
+                "HL",
+                "SLV",
+                "SIL",
+                "GDX",
+            ],
+            "keywords_en": [
+                "silver industrial demand",
+                "solar silver",
+            ],
+            "keywords_cn": [
+                "白银工业需求",
+                "光伏白银",
+            ],
+        },
+        "aluminum": {
+            "core_symbols": [
+                "AA",
+                "CENX",
+                "RIO",
+            ],
+            "symbols": [
+                "AA",
+                "CENX",
+                "RIO",
+                "BHP",
+                "DBB",
+            ],
+            "keywords_en": [
+                "aluminum smelter",
+                "power cost",
+                "aluminum supply",
+            ],
+            "keywords_cn": [
+                "电解铝",
+                "电力成本",
+                "铝供应",
+            ],
+        },
+        "lithium_battery_metals": {
+            "core_symbols": [
+                "ALB",
+                "SQM",
+                "LAC",
+                "LIT",
+            ],
+            "symbols": [
+                "ALB",
+                "SQM",
+                "LAC",
+                "PLL",
+                "LIT",
+                "BATT",
+                "TSLA",
+            ],
+            "keywords_en": [
+                "battery metal",
+                "lithium carbonate",
+                "EV battery demand",
+            ],
+            "keywords_cn": [
+                "电池金属",
+                "碳酸锂",
+                "电动车电池需求",
+            ],
+        },
+        "rare_earth": {
+            "core_symbols": [
+                "MP",
+                "REMX",
+            ],
+            "symbols": [
+                "MP",
+                "REMX",
+                "LIT",
+            ],
+            "keywords_en": [
+                "rare earth magnet",
+                "critical minerals security",
+            ],
+            "keywords_cn": [
+                "稀土永磁",
+                "关键矿产安全",
+            ],
+        },
+        "iron_ore_steel": {
+            "core_symbols": [
+                "RIO",
+                "BHP",
+                "VALE",
+                "NUE",
+                "STLD",
+            ],
+            "symbols": [
+                "RIO",
+                "BHP",
+                "VALE",
+                "NUE",
+                "STLD",
+                "X",
+                "CLF",
+                "SLX",
+            ],
+            "keywords_en": [
+                "steel demand",
+                "iron ore price",
+                "infrastructure steel",
+            ],
+            "keywords_cn": [
+                "钢铁需求",
+                "铁矿石价格",
+                "基建钢材",
+            ],
+        },
+        "uranium_nuclear": {
+            "core_symbols": [
+                "CCJ",
+                "URA",
+                "URNM",
+                "UEC",
+            ],
+            "symbols": [
+                "CCJ",
+                "UUUU",
+                "NXE",
+                "UEC",
+                "URA",
+                "URNM",
+                "SMR",
+                "CEG",
+            ],
+            "keywords_en": [
+                "uranium price",
+                "nuclear restart",
+                "small modular reactor",
+            ],
+            "keywords_cn": [
+                "铀价",
+                "核电重启",
+                "小型模块化反应堆",
+            ],
+        },
+    },
+
+    "energy_chemicals": {
+        "integrated_oil": {
+            "core_symbols": [
+                "XOM",
+                "CVX",
+                "COP",
+            ],
+            "symbols": [
+                "XOM",
+                "CVX",
+                "SHEL",
+                "BP",
+                "TTE",
+                "COP",
+                "OXY",
+                "EOG",
+                "XLE",
+            ],
+            "keywords_en": [
+                "oil major",
+                "upstream margin",
+                "crude supply",
+            ],
+            "keywords_cn": [
+                "石油巨头",
+                "上游利润",
+                "原油供应",
+            ],
+        },
+        "oilfield_services": {
+            "core_symbols": [
+                "SLB",
+                "HAL",
+                "BKR",
+            ],
+            "symbols": [
+                "SLB",
+                "HAL",
+                "BKR",
+                "NOV",
+                "OIH",
+                "XES",
+            ],
+            "keywords_en": [
+                "oilfield capex",
+                "drilling activity",
+                "offshore oil",
+            ],
+            "keywords_cn": [
+                "油服资本开支",
+                "钻井活动",
+                "海上油气",
+            ],
+        },
+        "lng_natural_gas": {
+            "core_symbols": [
+                "LNG",
+                "EQT",
+                "WMB",
+                "KMI",
+            ],
+            "symbols": [
+                "LNG",
+                "CHK",
+                "EQT",
+                "WMB",
+                "KMI",
+                "TRGP",
+                "UNG",
+                "FCG",
+            ],
+            "keywords_en": [
+                "LNG export",
+                "natural gas demand",
+                "gas-fired power",
+            ],
+            "keywords_cn": [
+                "LNG出口",
+                "天然气需求",
+                "燃气发电",
+            ],
+        },
+        "chemicals": {
+            "core_symbols": [
+                "LIN",
+                "APD",
+                "DOW",
+                "DD",
+            ],
+            "symbols": [
+                "DOW",
+                "DD",
+                "LYB",
+                "CE",
+                "APD",
+                "LIN",
+                "SHW",
+                "ECL",
+                "XLB",
+            ],
+            "keywords_en": [
+                "specialty chemical",
+                "industrial gas",
+                "chemical cycle",
+            ],
+            "keywords_cn": [
+                "特种化学品",
+                "工业气体",
+                "化工周期",
+            ],
+        },
+    },
+
+    "healthcare_biotech": {
+        "large_pharma": {
+            "core_symbols": [
+                "LLY",
+                "NVO",
+                "MRK",
+                "PFE",
+                "JNJ",
+                "ABBV",
+            ],
+            "symbols": [
+                "LLY",
+                "NVO",
+                "MRK",
+                "PFE",
+                "BMY",
+                "AMGN",
+                "GILD",
+                "JNJ",
+                "ABBV",
+                "XLV",
+            ],
+            "keywords_en": [
+                "drug launch",
+                "pipeline readout",
+                "patent cliff",
+            ],
+            "keywords_cn": [
+                "药品上市",
+                "管线读出",
+                "专利悬崖",
+            ],
+        },
+        "glp1_obesity": {
+            "core_symbols": [
+                "LLY",
+                "NVO",
+                "VKTX",
+            ],
+            "symbols": [
+                "LLY",
+                "NVO",
+                "VKTX",
+                "ALT",
+                "AMGN",
+                "ROIV",
+            ],
+            "keywords_en": [
+                "GLP-1 supply",
+                "obesity market",
+                "weight loss therapy",
+            ],
+            "keywords_cn": [
+                "GLP-1供给",
+                "肥胖症市场",
+                "减重疗法",
+            ],
+        },
+        "oncology_biotech": {
+            "core_symbols": [
+                "REGN",
+                "VRTX",
+                "MRNA",
+                "BNTX",
+                "XBI",
+            ],
+            "symbols": [
+                "REGN",
+                "VRTX",
+                "MRNA",
+                "BNTX",
+                "EXEL",
+                "HALO",
+                "IONS",
+                "CRSP",
+                "BEAM",
+                "NTLA",
+                "IBB",
+                "XBI",
+            ],
+            "keywords_en": [
+                "oncology readout",
+                "ADC deal",
+                "gene editing",
+                "biotech rally",
+            ],
+            "keywords_cn": [
+                "肿瘤数据",
+                "ADC交易",
+                "基因编辑",
+                "生物科技反弹",
+            ],
+        },
+        "cxo_cdmo_tools": {
+            "core_symbols": [
+                "TMO",
+                "DHR",
+                "A",
+                "IQV",
+            ],
+            "symbols": [
+                "TMO",
+                "DHR",
+                "A",
+                "IQV",
+                "CRL",
+                "WST",
+                "ILMN",
+                "TECH",
+            ],
+            "keywords_en": [
+                "biopharma funding",
+                "lab equipment demand",
+                "outsourcing recovery",
+            ],
+            "keywords_cn": [
+                "生物医药融资",
+                "实验室设备需求",
+                "外包需求恢复",
+            ],
+        },
+        "medical_devices": {
+            "core_symbols": [
+                "ISRG",
+                "SYK",
+                "MDT",
+                "ABT",
+                "BSX",
+            ],
+            "symbols": [
+                "ISRG",
+                "SYK",
+                "MDT",
+                "ABT",
+                "BSX",
+                "EW",
+                "DXCM",
+                "IHI",
+            ],
+            "keywords_en": [
+                "surgical robot",
+                "medtech innovation",
+                "diagnostics device",
+            ],
+            "keywords_cn": [
+                "手术机器人",
+                "医疗科技创新",
+                "诊断设备",
+            ],
+        },
+    },
+
+    "aerospace_defense": {
+        "commercial_space": {
+            "core_symbols": [
+                "SPCX",
+                "RKLB",
+                "ASTS",
+                "LUNR",
+                "PL",
+                "IRDM",
+            ],
+            "symbols": [
+                "SPCX",
+                "RKLB",
+                "LUNR",
+                "ASTS",
+                "IRDM",
+                "SPIR",
+                "PL",
+                "RDW",
+                "SATL",
+                "BKSY",
+                "UFO",
+                "ARKX",
+            ],
+            "keywords_cn": [
+                "SpaceX",
+                "星链",
+                "猎鹰火箭",
+                "龙飞船",
+                "可回收火箭",
+                "卫星互联网",
+                "商业发射",
+            ],
+            "keywords_en": [
+                "SpaceX",
+                "Starlink",
+                "Falcon",
+                "Dragon",
+                "reusable rocket",
+                "satellite internet",
+                "commercial launch",
+                "space IPO",
+                "launch cadence",
+            ],
+        },
+        "defense_primes": {
+            "core_symbols": [
+                "LMT",
+                "RTX",
+                "NOC",
+                "GD",
+                "BA",
+            ],
+            "symbols": [
+                "LMT",
+                "RTX",
+                "NOC",
+                "GD",
+                "BA",
+                "HII",
+                "LHX",
+                "ITA",
+                "XAR",
+            ],
+            "keywords_en": [
+                "defense spending",
+                "missile defense",
+                "munitions",
+                "fighter jet",
+            ],
+            "keywords_cn": [
+                "国防开支",
+                "导弹防御",
+                "弹药",
+                "战斗机",
+            ],
+        },
+        "drones_autonomous_defense": {
+            "core_symbols": [
+                "AVAV",
+                "KTOS",
+                "PLTR",
+                "LHX",
+            ],
+            "symbols": [
+                "AVAV",
+                "KTOS",
+                "PLTR",
+                "LHX",
+                "TXT",
+                "ACHR",
+                "JOBY",
+            ],
+            "keywords_en": [
+                "drone warfare",
+                "autonomous weapon",
+                "defense AI",
+                "counter-drone",
+            ],
+            "keywords_cn": [
+                "无人机作战",
+                "自主武器",
+                "军工AI",
+                "反无人机",
+            ],
+        },
+    },
+
+    "autos_transport": {
+        "ev_automakers": {
+            "core_symbols": [
+                "TSLA",
+                "RIVN",
+                "GM",
+                "F",
+            ],
+            "symbols": [
+                "TSLA",
+                "RIVN",
+                "LCID",
+                "GM",
+                "F",
+                "NIO",
+                "LI",
+                "XPEV",
+                "BYDDY",
+            ],
+            "keywords_en": [
+                "EV delivery",
+                "battery cost",
+                "vehicle margin",
+            ],
+            "keywords_cn": [
+                "电动车交付",
+                "电池成本",
+                "整车毛利率",
+            ],
+        },
+        "auto_parts": {
+            "core_symbols": [
+                "APTV",
+                "MGA",
+                "BWA",
+                "ON",
+                "NXPI",
+            ],
+            "symbols": [
+                "APTV",
+                "MGA",
+                "BWA",
+                "LEA",
+                "ALV",
+                "GNTX",
+                "ON",
+                "NXPI",
+                "MBLY",
+            ],
+            "keywords_en": [
+                "ADAS",
+                "auto semiconductor",
+                "EV powertrain",
+            ],
+            "keywords_cn": [
+                "辅助驾驶",
+                "汽车半导体",
+                "电动车动力系统",
+            ],
+        },
+        "mobility_platforms": {
+            "core_symbols": [
+                "UBER",
+                "LYFT",
+                "DASH",
+            ],
+            "symbols": [
+                "UBER",
+                "LYFT",
+                "DASH",
+                "GRAB",
+                "AUR",
+                "MBLY",
+            ],
+            "keywords_en": [
+                "robotaxi",
+                "ride hailing demand",
+                "delivery demand",
+            ],
+            "keywords_cn": [
+                "无人出租车",
+                "网约车需求",
+                "配送需求",
+            ],
+        },
+    },
+
+    "financials_fintech": {
+        "large_banks": {
+            "core_symbols": [
+                "JPM",
+                "BAC",
+                "WFC",
+                "C",
+                "GS",
+                "MS",
+            ],
+            "symbols": [
+                "JPM",
+                "BAC",
+                "WFC",
+                "C",
+                "GS",
+                "MS",
+                "USB",
+                "PNC",
+                "KRE",
+                "KBE",
+            ],
+            "keywords_en": [
+                "credit cycle",
+                "investment banking",
+                "net interest income",
+            ],
+            "keywords_cn": [
+                "信贷周期",
+                "投行业务",
+                "净利息收入",
+            ],
+        },
+        "exchanges_data": {
+            "core_symbols": [
+                "CME",
+                "ICE",
+                "NDAQ",
+                "CBOE",
+                "SPGI",
+                "MSCI",
+            ],
+            "symbols": [
+                "CME",
+                "ICE",
+                "NDAQ",
+                "CBOE",
+                "SPGI",
+                "MSCI",
+                "MCO",
+                "FDS",
+            ],
+            "keywords_en": [
+                "market data revenue",
+                "clearing volume",
+                "index licensing",
+            ],
+            "keywords_cn": [
+                "市场数据收入",
+                "清算量",
+                "指数授权",
+            ],
+        },
+        "payments_fintech": {
+            "core_symbols": [
+                "V",
+                "MA",
+                "PYPL",
+                "SQ",
+                "COIN",
+                "HOOD",
+            ],
+            "symbols": [
+                "V",
+                "MA",
+                "PYPL",
+                "SQ",
+                "ADYEY",
+                "COIN",
+                "HOOD",
+                "AFRM",
+                "SOFI",
+            ],
+            "keywords_en": [
+                "payment volume",
+                "crypto trading",
+                "retail brokerage",
+                "digital wallet",
+            ],
+            "keywords_cn": [
+                "支付交易额",
+                "加密交易",
+                "零售券商",
+                "数字钱包",
+            ],
+        },
+        "asset_managers": {
+            "name": "资管 / 另类资产",
+            "description": "资产管理、ETF、另类资产、私募市场和财富管理。",
+            "core_symbols": [
+                "BLK",
+                "BX",
+                "KKR",
+                "APO",
+                "ARES",
+            ],
+            "symbols": [
+                "BLK",
+                "BX",
+                "KKR",
+                "APO",
+                "ARES",
+                "TROW",
+                "BEN",
+                "AMP",
+            ],
+            "etfs": [
+                "XLF",
+                "KCE",
+            ],
+            "keywords_cn": [
+                "资管",
+                "另类资产",
+                "私募市场",
+                "ETF资金流",
+                "财富管理",
+            ],
+            "keywords_en": [
+                "asset manager",
+                "alternative asset",
+                "private markets",
+                "ETF flows",
+                "wealth management",
+            ],
+        },
+    },
+
+    "consumer_retail": {
+        "consumer_staples": {
+            "core_symbols": [
+                "KO",
+                "PEP",
+                "PG",
+                "WMT",
+                "COST",
+            ],
+            "symbols": [
+                "KO",
+                "PEP",
+                "PG",
+                "WMT",
+                "COST",
+                "MDLZ",
+                "CL",
+                "KMB",
+                "GIS",
+                "XLP",
+            ],
+            "keywords_en": [
+                "staples pricing",
+                "defensive consumption",
+                "grocery demand",
+            ],
+            "keywords_cn": [
+                "必选消费提价",
+                "防御消费",
+                "商超需求",
+            ],
+        },
+        "consumer_discretionary": {
+            "core_symbols": [
+                "AMZN",
+                "HD",
+                "LOW",
+                "NKE",
+                "MCD",
+                "SBUX",
+            ],
+            "symbols": [
+                "AMZN",
+                "HD",
+                "LOW",
+                "NKE",
+                "SBUX",
+                "MCD",
+                "TGT",
+                "TJX",
+                "LULU",
+                "BKNG",
+                "MAR",
+                "XLY",
+            ],
+            "keywords_en": [
+                "consumer spending",
+                "retail sales",
+                "same-store sales",
+                "travel demand",
+            ],
+            "keywords_cn": [
+                "消费者支出",
+                "零售销售",
+                "同店销售",
+                "旅游需求",
+            ],
+        },
+        "ecommerce_platforms": {
+            "core_symbols": [
+                "AMZN",
+                "SHOP",
+                "MELI",
+                "PDD",
+                "BABA",
+            ],
+            "symbols": [
+                "AMZN",
+                "SHOP",
+                "MELI",
+                "BABA",
+                "PDD",
+                "JD",
+                "SE",
+                "ETSY",
+                "EBAY",
+            ],
+            "keywords_en": [
+                "online GMV",
+                "marketplace growth",
+                "cross-border ecommerce",
+            ],
+            "keywords_cn": [
+                "线上GMV",
+                "平台增长",
+                "跨境电商",
+            ],
+        },
+    },
+
+    "utilities_infrastructure": {
+        "regulated_utilities": {
+            "core_symbols": [
+                "NEE",
+                "DUK",
+                "SO",
+                "AEP",
+                "EXC",
+            ],
+            "symbols": [
+                "NEE",
+                "DUK",
+                "SO",
+                "D",
+                "AEP",
+                "EXC",
+                "SRE",
+                "XLU",
+                "VPU",
+            ],
+            "keywords_en": [
+                "utility rate base",
+                "electricity load growth",
+                "regulated power",
+            ],
+            "keywords_cn": [
+                "公用事业资产基数",
+                "用电负荷增长",
+                "受监管电力",
+            ],
+        },
+        "nuclear_power": {
+            "core_symbols": [
+                "CEG",
+                "VST",
+                "GEV",
+                "CCJ",
+                "SMR",
+            ],
+            "symbols": [
+                "CEG",
+                "VST",
+                "GEV",
+                "CCJ",
+                "SMR",
+                "UEC",
+                "URA",
+                "URNM",
+            ],
+            "keywords_en": [
+                "nuclear power demand",
+                "AI datacenter power",
+                "baseload electricity",
+            ],
+            "keywords_cn": [
+                "核电需求",
+                "AI数据中心电力",
+                "基荷电力",
+            ],
+        },
+        "grid_infrastructure": {
+            "core_symbols": [
+                "ETN",
+                "PWR",
+                "GEV",
+                "HUBB",
+                "EMR",
+            ],
+            "symbols": [
+                "ETN",
+                "PWR",
+                "EMR",
+                "HUBB",
+                "GNRC",
+                "GEV",
+                "VRT",
+                "GRID",
+                "PAVE",
+            ],
+            "keywords_en": [
+                "grid bottleneck",
+                "transformer shortage",
+                "electrification capex",
+            ],
+            "keywords_cn": [
+                "电网瓶颈",
+                "变压器短缺",
+                "电气化资本开支",
+            ],
+        },
+    },
+
+    "software_cloud_internet": {
+        "cloud_platforms": {
+            "core_symbols": [
+                "MSFT",
+                "AMZN",
+                "GOOGL",
+                "ORCL",
+            ],
+            "symbols": [
+                "MSFT",
+                "AMZN",
+                "GOOGL",
+                "ORCL",
+                "IBM",
+                "NET",
+                "SNOW",
+                "DDOG",
+                "SKYY",
+            ],
+            "keywords_en": [
+                "cloud growth",
+                "AI cloud",
+                "hyperscaler capex",
+            ],
+            "keywords_cn": [
+                "云增长",
+                "AI云",
+                "云厂商资本开支",
+            ],
+        },
+        "saas_enterprise": {
+            "core_symbols": [
+                "CRM",
+                "NOW",
+                "ADBE",
+                "SNOW",
+                "DDOG",
+            ],
+            "symbols": [
+                "CRM",
+                "NOW",
+                "ADBE",
+                "WDAY",
+                "INTU",
+                "ADSK",
+                "TEAM",
+                "SNOW",
+                "DDOG",
+                "MDB",
+                "ZS",
+                "NET",
+            ],
+            "keywords_en": [
+                "enterprise software demand",
+                "SaaS growth",
+                "AI software",
+            ],
+            "keywords_cn": [
+                "企业软件需求",
+                "SaaS增长",
+                "AI软件",
+            ],
+        },
+        "cybersecurity": {
+            "core_symbols": [
+                "PANW",
+                "CRWD",
+                "ZS",
+                "FTNT",
+                "NET",
+            ],
+            "symbols": [
+                "PANW",
+                "CRWD",
+                "ZS",
+                "FTNT",
+                "OKTA",
+                "S",
+                "NET",
+                "CHKP",
+                "CYBR",
+                "CIBR",
+                "HACK",
+            ],
+            "keywords_en": [
+                "security spending",
+                "cloud security",
+                "AI security",
+            ],
+            "keywords_cn": [
+                "安全支出",
+                "云安全",
+                "AI安全",
+            ],
+        },
+        "internet_ads": {
+            "core_symbols": [
+                "GOOGL",
+                "META",
+                "AMZN",
+                "TTD",
+                "RDDT",
+            ],
+            "symbols": [
+                "GOOGL",
+                "META",
+                "SNAP",
+                "PINS",
+                "RDDT",
+                "TTD",
+                "AMZN",
+                "XLC",
+                "FDN",
+            ],
+            "keywords_en": [
+                "digital advertising",
+                "AI ad tools",
+                "social engagement",
+            ],
+            "keywords_cn": [
+                "数字广告",
+                "AI广告工具",
+                "社交参与度",
+            ],
+        },
+    },
+
+    "dividend_defensive": {
+        "dividend_quality": {
+            "core_symbols": [
+                "KO",
+                "PEP",
+                "PG",
+                "JNJ",
+                "MCD",
+                "XOM",
+                "CVX",
+            ],
+            "symbols": [
+                "KO",
+                "PEP",
+                "PG",
+                "JNJ",
+                "MCD",
+                "WMT",
+                "COST",
+                "XOM",
+                "CVX",
+                "ABBV",
+                "MO",
+                "PM",
+                "VIG",
+                "SCHD",
+                "DVY",
+                "HDV",
+            ],
+            "keywords_en": [
+                "dividend growth",
+                "shareholder return",
+                "defensive yield",
+            ],
+            "keywords_cn": [
+                "股息增长",
+                "股东回报",
+                "防御收益",
+            ],
+        },
+        "defensive_sectors": {
+            "core_symbols": [
+                "XLU",
+                "XLP",
+                "XLV",
+                "SO",
+                "DUK",
+                "PG",
+                "KO",
+            ],
+            "symbols": [
+                "XLU",
+                "XLP",
+                "XLV",
+                "VZ",
+                "T",
+                "SO",
+                "DUK",
+                "PG",
+                "KO",
+                "NEE",
+                "JNJ",
+                "USMV",
+                "SPLV",
+            ],
+            "keywords_en": [
+                "defensive rotation",
+                "low volatility",
+                "risk-off equity",
+            ],
+            "keywords_cn": [
+                "防御轮动",
+                "低波动",
+                "避险权益",
+            ],
+        },
+    },
+
+    "crypto_digital_assets": {
+        "bitcoin_crypto_beta": {
+            "core_symbols": [
+                "IBIT",
+                "FBTC",
+                "GBTC",
+                "COIN",
+                "MSTR",
+            ],
+            "symbols": [
+                "BTC-USD",
+                "IBIT",
+                "FBTC",
+                "GBTC",
+                "COIN",
+                "MSTR",
+                "BITO",
+                "ETHA",
+                "ETHE",
+            ],
+            "keywords_en": [
+                "bitcoin ETF flow",
+                "crypto risk appetite",
+                "digital asset treasury",
+            ],
+            "keywords_cn": [
+                "比特币ETF资金流",
+                "加密风险偏好",
+                "数字资产财库",
+            ],
+        },
+        "crypto_infrastructure": {
+            "core_symbols": [
+                "COIN",
+                "MARA",
+                "RIOT",
+                "CLSK",
+                "HOOD",
+            ],
+            "symbols": [
+                "COIN",
+                "MARA",
+                "RIOT",
+                "CLSK",
+                "HOOD",
+                "SQ",
+                "HUT",
+                "IREN",
+                "WULF",
+                "BITQ",
+                "BLOK",
+            ],
+            "keywords_en": [
+                "crypto exchange volume",
+                "bitcoin mining",
+                "stablecoin regulation",
+            ],
+            "keywords_cn": [
+                "加密交易量",
+                "比特币挖矿",
+                "稳定币监管",
+            ],
+        },
+    },
+}
+
+
+def _merge_unique_text_list(
+    base_values: List[str],
+    patch_values: List[str],
+) -> List[str]:
+    seen = set()
+    output = []
+
+    for value in list(base_values or []) + list(patch_values or []):
+        clean_value = str(value or "").strip()
+
+        if not clean_value:
+            continue
+
+        key = clean_value.upper()
+
+        if key in seen:
+            continue
+
+        seen.add(key)
+        output.append(clean_value)
+
+    return output
+
+
+def _ensure_subtheme(
+    major_theme_id: str,
+    subtheme_id: str,
+    patch: Dict[str, Any],
+) -> Dict[str, Any]:
+    major_theme = THEME_UNIVERSE.setdefault(
+        major_theme_id,
+        {
+            "name": major_theme_id,
+            "display_name": major_theme_id,
+            "description": "",
+            "keywords_cn": [],
+            "keywords_en": [],
+            "subthemes": {},
+        },
+    )
+
+    subthemes = major_theme.setdefault(
+        "subthemes",
+        {},
+    )
+
+    if subtheme_id not in subthemes:
+        subthemes[subtheme_id] = {
+            "name": patch.get("name", subtheme_id),
+            "description": patch.get("description", ""),
+            "symbols": [],
+            "etfs": [],
+            "keywords_cn": [],
+            "keywords_en": [],
+            "core_symbols": [],
+        }
+
+    return subthemes[subtheme_id]
+
+
+def apply_representative_theme_patches() -> None:
+    for major_theme_id, subtheme_patches in REPRESENTATIVE_THEME_PATCHES.items():
+        for subtheme_id, patch in subtheme_patches.items():
+            subtheme = _ensure_subtheme(
+                major_theme_id=major_theme_id,
+                subtheme_id=subtheme_id,
+                patch=patch,
+            )
+
+            if patch.get("name") and not subtheme.get("name"):
+                subtheme["name"] = patch["name"]
+
+            if patch.get("description") and not subtheme.get("description"):
+                subtheme["description"] = patch["description"]
+
+            for key in [
+                "symbols",
+                "etfs",
+                "keywords_cn",
+                "keywords_en",
+                "core_symbols",
+            ]:
+                subtheme[key] = _merge_unique_text_list(
+                    list(subtheme.get(key, [])),
+                    list(patch.get(key, [])),
+                )
+
+            for symbol in subtheme.get("core_symbols", []):
+                if symbol not in subtheme.get("symbols", []):
+                    subtheme["symbols"].append(symbol)
+
+
+apply_representative_theme_patches()
+
+
 # ============================================================
 # 基础读取
 # ============================================================
@@ -1996,6 +3763,7 @@ def get_subthemes(major_theme_id: str) -> List[Dict[str, Any]]:
                 "name": subtheme.get("name"),
                 "description": subtheme.get("description"),
                 "symbols": list(subtheme.get("symbols", [])),
+                "core_symbols": list(subtheme.get("core_symbols", [])),
                 "etfs": list(subtheme.get("etfs", [])),
                 "keywords_cn": list(subtheme.get("keywords_cn", [])),
                 "keywords_en": list(subtheme.get("keywords_en", [])),
@@ -2094,6 +3862,7 @@ def flatten_subthemes() -> List[Dict[str, Any]]:
                     "subtheme_name": subtheme.get("name"),
                     "description": subtheme.get("description"),
                     "symbols": list(subtheme.get("symbols", [])),
+                    "core_symbols": list(subtheme.get("core_symbols", [])),
                     "etfs": list(subtheme.get("etfs", [])),
                     "keywords_cn": list(subtheme.get("keywords_cn", [])),
                     "keywords_en": list(subtheme.get("keywords_en", [])),
