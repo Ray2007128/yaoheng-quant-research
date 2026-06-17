@@ -6,16 +6,18 @@
 #
 # 使用方式：
 # ./deploy.sh "本次修改说明"
+# ./deploy.sh "本次修改说明" --format-all
 #
 # 功能：
 # 1. 检查当前目录是否为 Git 仓库
-# 2. 自动清理常见文本文件的行尾空格和文件末尾多余空行
-# 3. 检查是否存在修改
-# 4. 检查是否错误追踪 .env
-# 5. 扫描源码中的疑似明文凭证
-# 6. 自动排除本地备份和临时文件
-# 7. 展示待提交文件
-# 8. 二次确认后 git add / commit / push
+# 2. 默认只清理本次已经修改的文本文件
+# 3. 如显式传入 --format-all，才清理全项目常见文本文件
+# 4. 检查是否存在修改
+# 5. 检查是否错误追踪 .env
+# 6. 扫描源码中的疑似明文凭证
+# 7. 自动排除本地备份和临时文件
+# 8. 展示待提交文件
+# 9. 二次确认后 git add / commit / push
 #
 # 注意：
 # - 本脚本只负责上传 GitHub。
@@ -43,28 +45,69 @@ fi
 
 
 # ------------------------------------------------------------
+# 参数解析
+#
+# 默认：
+# - 第一个非 --format-all 参数作为 commit message。
+# - 只格式化本次已经修改的文本文件。
+#
+# 可选：
+# - --format-all：格式化全项目常见文本文件。
+# ------------------------------------------------------------
+
+FORMAT_ALL=0
+COMMIT_MESSAGE=""
+
+for ARG in "$@"; do
+    if [ "$ARG" = "--format-all" ]; then
+        FORMAT_ALL=1
+        continue
+    fi
+
+    if [ -z "$COMMIT_MESSAGE" ]; then
+        COMMIT_MESSAGE="$ARG"
+    fi
+done
+
+if [ -z "$COMMIT_MESSAGE" ]; then
+    COMMIT_MESSAGE="Update Yaoheng quant research platform"
+fi
+
+
+# ------------------------------------------------------------
 # 自动清理常见格式问题
 #
 # 目的：
 # - 避免 HTML / CSS / JS / Python 文件因 trailing whitespace
 #   或文件末尾多余空行反复被 git diff --check 拦截。
 #
-# 行为：
-# - 只处理常见文本源码文件。
-# - 跳过 .git / data / venv / __pycache__ 等目录。
-# - 跳过 .env、备份文件、临时文件。
+# 默认行为：
+# - 只处理 git status 里已经出现的修改文件。
+# - 不主动扫全项目，避免一堆未计划修改的文件变黄。
+#
+# --format-all 行为：
+# - 显式全项目清理。
+#
+# 清理内容：
 # - 删除每一行末尾空格和 tab。
 # - 文件末尾统一保留一个换行。
 # ------------------------------------------------------------
 
 echo
-echo "正在自动清理常见文本格式问题……"
+if [ "$FORMAT_ALL" -eq 1 ]; then
+    echo "正在自动清理常见文本格式问题：全项目模式 --format-all"
+else
+    echo "正在自动清理常见文本格式问题：仅处理当前已修改文件"
+fi
 
-python3 - <<'PY'
+FORMAT_ALL="$FORMAT_ALL" python3 - <<'PY'
+import os
+import subprocess
 from pathlib import Path
 
 
 ROOT = Path(".")
+FORMAT_ALL = os.getenv("FORMAT_ALL", "0") == "1"
 
 EXCLUDED_DIRS = {
     ".git",
@@ -122,14 +165,62 @@ def should_skip(path: Path) -> bool:
     return False
 
 
-changed = []
+def git_status_paths() -> list[Path]:
+    output = subprocess.check_output(
+        ["git", "status", "--porcelain", "-z"],
+        text=False,
+    )
 
-for path in ROOT.rglob("*"):
-    if not path.is_file():
+    parts = output.split(b"\0")
+    paths: list[Path] = []
+    index = 0
+
+    while index < len(parts):
+        item = parts[index]
+
+        if not item:
+            index += 1
+            continue
+
+        status = item[:2].decode("utf-8", errors="ignore")
+        raw_path = item[3:]
+
+        # Rename / copy entries in porcelain -z have two paths:
+        # current item has old path, next item has new path.
+        if status.strip().startswith(("R", "C")):
+            if index + 1 < len(parts) and parts[index + 1]:
+                raw_path = parts[index + 1]
+                index += 1
+
+        path_text = raw_path.decode("utf-8", errors="ignore")
+        if path_text:
+            paths.append(Path(path_text))
+
+        index += 1
+
+    return paths
+
+
+if FORMAT_ALL:
+    candidate_paths = [
+        path
+        for path in ROOT.rglob("*")
+        if path.is_file()
+    ]
+else:
+    candidate_paths = git_status_paths()
+
+changed = []
+checked = []
+
+for path in candidate_paths:
+    if not path.exists() or not path.is_file():
         continue
 
     if should_skip(path):
         continue
+
+    checked.append(str(path))
 
     try:
         original = path.read_text(encoding="utf-8")
@@ -143,12 +234,14 @@ for path in ROOT.rglob("*"):
         changed.append(str(path))
 
 
-if changed:
+if not checked:
+    print("当前没有需要格式清理的文本文件。")
+elif changed:
     print("已自动清理以下文件：")
     for item in changed:
         print(f"- {item}")
 else:
-    print("未发现需要自动清理的文本格式问题。")
+    print("已检查文本文件，未发现需要自动清理的问题。")
 PY
 
 
@@ -158,7 +251,39 @@ PY
 
 if [ -z "$(git status --porcelain)" ]; then
     echo
-    echo "当前没有需要上传的新修改。"
+    echo "当前工作区没有新的未提交修改。"
+
+    if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+        AHEAD_COUNT="$(
+            git rev-list --count '@{u}..HEAD' 2>/dev/null || echo 0
+        )"
+
+        if [ "$AHEAD_COUNT" != "0" ]; then
+            echo
+            echo "检测到本地已有 $AHEAD_COUNT 个 commit 尚未推送到 GitHub。"
+            read -r -p "是否现在直接 git push origin main？输入 y 继续：" CONFIRM_PUSH_ONLY
+
+            if [ "$CONFIRM_PUSH_ONLY" = "y" ] || [ "$CONFIRM_PUSH_ONLY" = "Y" ]; then
+                if ! git push origin main; then
+                    echo
+                    echo "错误：推送 GitHub 失败。"
+                    echo "这通常是网络、代理或 GitHub 连接问题。"
+                    echo "请稍后或切换网络后运行："
+                    echo "git push origin main"
+                    echo
+                    exit 1
+                fi
+
+                echo
+                echo "============================================================"
+                echo "上传成功。"
+                echo "Railway 将自动检测 GitHub 更新并重新部署。"
+                echo "============================================================"
+                exit 0
+            fi
+        fi
+    fi
+
     exit 0
 fi
 
@@ -370,15 +495,8 @@ PY
 
 
 # ------------------------------------------------------------
-# 确定 commit message
+# 提交说明
 # ------------------------------------------------------------
-
-COMMIT_MESSAGE="${1:-}"
-
-if [ -z "$COMMIT_MESSAGE" ]; then
-    COMMIT_MESSAGE="Update Yaoheng quant research platform"
-fi
-
 
 echo
 echo "提交说明："
