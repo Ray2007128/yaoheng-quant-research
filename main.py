@@ -1144,6 +1144,13 @@ def score_manual_event_payload(
 # 实时控制请求体
 # ============================================================
 
+class RealtimeControlRequest(
+    BaseModel
+):
+    client_id: str = ""
+
+    token: str = ""
+
 class EventManualRequest(
     BaseModel
 ):
@@ -1160,13 +1167,6 @@ class EventManualRequest(
     published_at: str = ""
 
     url: str = ""
-
-class RealtimeControlRequest(
-    BaseModel
-):
-    client_id: str = ""
-
-    token: str = ""
 
 # ============================================================
 # 事件评分请求体
