@@ -1090,6 +1090,55 @@ function themeCoverageSummaryText() {
     ].join(" ｜ ");
 }
 
+function renderThemeCoverageCards() {
+    const summary = getThemeCoverageSummary();
+
+    if (!summary || Object.keys(summary).length === 0) {
+        setText("themeCoverageQuality", "--");
+        setText("themeCoverageMappedRatio", "--");
+        setText("themeCoverageCoreRatio", "--");
+        setText("themeCoverageImportantUnmapped", "0");
+        setText("themeCoverageRepresentativeFindings", "0");
+        setText("themeCoverageQualityMessage", "等待覆盖审计数据");
+        return;
+    }
+
+    const qualityElement = document.getElementById("themeCoverageQuality");
+
+    if (qualityElement) {
+        qualityElement.innerHTML = `
+            <span class="badge ${themeCoverageQualityBadgeClass(summary.overall_quality)}">
+                ${esc(themeCoverageQualityText(summary.overall_quality))}
+            </span>
+        `;
+    }
+
+    setText(
+        "themeCoverageMappedRatio",
+        themeCoveragePercent(summary.mapped_market_symbol_ratio)
+    );
+
+    setText(
+        "themeCoverageCoreRatio",
+        themeCoveragePercent(summary.core_coverage_ratio)
+    );
+
+    setText(
+        "themeCoverageImportantUnmapped",
+        summary.important_unmapped_symbol_count ?? 0
+    );
+
+    setText(
+        "themeCoverageRepresentativeFindings",
+        summary.representative_finding_count ?? 0
+    );
+
+    setText(
+        "themeCoverageQualityMessage",
+        summary.quality_message || "覆盖审计读取成功"
+    );
+}
+
 function themeCoverageMajorText(majorThemeId) {
     const audit = findThemeCoverageMajor(majorThemeId);
 
@@ -1474,6 +1523,8 @@ async function loadThemeGrid() {
         cachedThemeCoverageAudit = null;
     }
 
+    renderThemeCoverageCards();
+
     if (strengthData.ok === false) {
         setText(
             "themeGridMessage",
@@ -1490,6 +1541,7 @@ async function loadThemeGrid() {
             subthemes: []
         };
 
+        renderThemeCoverageCards();
         renderMajorThemeGrid();
         renderSelectedMajorTheme();
 
