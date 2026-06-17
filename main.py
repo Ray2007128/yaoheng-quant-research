@@ -33,6 +33,7 @@ import realtime_decision_overlay
 import simulated_portfolio
 import signal_store
 import storage_manager
+import theme_coverage_audit
 import theme_strength_engine
 import theme_universe
 import universe_manager
@@ -3576,6 +3577,66 @@ def themes_strength(
 
 
 @app.get(
+    "/api/themes/coverage-audit"
+)
+def themes_coverage_audit(
+    persist: bool = False
+):
+    try:
+        market_rows = (
+            market_snapshot_rows()
+        )
+
+        audit = (
+            theme_coverage_audit
+            .build_theme_coverage_audit(
+                market_rows=
+                    market_rows,
+
+                persist=
+                    persist
+            )
+        )
+
+        audit[
+            "message"
+        ] = (
+            "主题覆盖审计读取成功。该接口用于检查行情池股票是否被主题体系正确归类，"
+            "避免漏掉代表性股票导致热力图失真。"
+        )
+
+        return JSONResponse(
+            audit
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "主题覆盖审计失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "summary":
+                {},
+
+            "unmapped_symbols":
+                [],
+
+            "representative_findings":
+                [],
+
+            "recommendations":
+                []
+        })
+
+
+@app.get(
     "/api/themes/symbol/{symbol}"
 )
 def themes_symbol_lookup(
@@ -3770,8 +3831,11 @@ def system_status():
             "theme_strength_engine_version":
                 theme_strength_engine.MODULE_VERSION,
 
+            "theme_coverage_audit_version":
+                theme_coverage_audit.MODULE_VERSION,
+
             "message":
-                "行业主题分层与主题强度评分模块已接入；完整数据请调用 /api/themes/universe 和 /api/themes/strength"
+                "行业主题分层、主题强度评分与主题覆盖审计模块已接入；完整数据请调用 /api/themes/universe、/api/themes/strength 和 /api/themes/coverage-audit"
         },
 
         "stats":

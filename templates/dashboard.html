@@ -65,105 +65,163 @@
                 总览
             </div>
 
-            <div
-                class="menu-item"
-                onclick="showView('market', this)"
-            >
-                市场观察
-            </div>
 
-            <div
-                class="menu-item"
-                onclick="showView('signals', this)"
+            <details
+                class="nav-group"
+                open
             >
-                市场信号
-            </div>
 
-            <div
-                class="menu-item"
-                onclick="showView('history', this)"
-            >
-                历史数据
-            </div>
+                <summary class="nav-group-title">
+                    市场研究
+                </summary>
 
-            <div
-                class="menu-item"
-                onclick="showView('storage', this)"
-            >
-                存储管理
-            </div>
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('market', this)"
+                >
+                    市场观察
+                </div>
 
-            <div
-                class="menu-item"
-                onclick="showView('decision', this)"
-            >
-                决策中心
-            </div>
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('signals', this)"
+                >
+                    市场信号
+                </div>
 
-            <div
-                class="menu-item"
-                onclick="showView('realtime-decision', this)"
-            >
-                盘中决策
-            </div>
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('history', this)"
+                >
+                    历史数据
+                </div>
 
-            <div
-                class="menu-item"
-                onclick="showView('research', this)"
-            >
-                历史研究
-            </div>
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('research', this)"
+                >
+                    历史研究
+                </div>
 
-            <div
-                class="menu-item"
-                onclick="showView('generator', this)"
-            >
-                Alpha 生成器
-            </div>
+            </details>
 
-            <div
-                class="menu-item"
-                onclick="showView('scanner', this)"
-            >
-                候选扫描器
-            </div>
 
-            <div
-                class="menu-item"
-                onclick="showView('mutator', this)"
+            <details
+                class="nav-group"
+                open
             >
-                Alpha 变异器
-            </div>
 
-            <div
-                class="menu-item"
-                onclick="showView('library', this)"
-            >
-                Alpha 列表
-            </div>
+                <summary class="nav-group-title">
+                    投研决策
+                </summary>
 
-            <div
-                class="menu-item"
-                onclick="showView('dispatcher', this)"
-            >
-                simulation 队列
-            </div>
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('decision', this)"
+                >
+                    决策中心
+                </div>
 
-            <div
-                class="menu-item"
-                onclick="showView('portfolio', this)"
-            >
-                模拟持仓
-            </div>
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('realtime-decision', this)"
+                >
+                    盘中决策
+                </div>
 
-            <div
-                class="menu-item"
-                onclick="showView('engine', this)"
+            </details>
+
+
+            <details
+                class="nav-group"
+                open
             >
-                模拟引擎
-            </div>
+
+                <summary class="nav-group-title">
+                    Alpha 研究
+                </summary>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('generator', this)"
+                >
+                    Alpha 生成器
+                </div>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('scanner', this)"
+                >
+                    候选扫描器
+                </div>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('mutator', this)"
+                >
+                    Alpha 变异器
+                </div>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('library', this)"
+                >
+                    Alpha 列表
+                </div>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('dispatcher', this)"
+                >
+                    simulation 队列
+                </div>
+
+            </details>
+
+
+            <details
+                class="nav-group"
+                open
+            >
+
+                <summary class="nav-group-title">
+                    模拟系统
+                </summary>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('portfolio', this)"
+                >
+                    模拟持仓
+                </div>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('engine', this)"
+                >
+                    模拟引擎
+                </div>
+
+            </details>
+
+
+            <details class="nav-group">
+
+                <summary class="nav-group-title">
+                    系统管理
+                </summary>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('storage', this)"
+                >
+                    存储管理
+                </div>
+
+            </details>
 
         </div>
+
 
     </aside>
 
