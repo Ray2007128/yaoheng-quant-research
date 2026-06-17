@@ -1151,6 +1151,22 @@ class RealtimeControlRequest(
 
     token: str = ""
 
+class EventManualRequest(
+    BaseModel
+):
+    title: str = ""
+
+    summary: str = ""
+
+    content: str = ""
+
+    source: str = "manual"
+
+    symbols: list[str] = []
+
+    published_at: str = ""
+
+    url: str = ""
 
 # ============================================================
 # 事件评分请求体
