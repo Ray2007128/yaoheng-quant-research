@@ -16,6 +16,7 @@
 
 let cachedCandidates = [];
 let cachedThemeStrength = null;
+let cachedThemeCoverageAudit = null;
 let selectedMajorThemeId = null;
 let selectedSubthemeId = null;
 
@@ -1013,6 +1014,97 @@ function themeChangeArrow(value) {
     return "→";
 }
 
+function themeCoveragePercent(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return `${(number * 100).toFixed(1)}%`;
+}
+
+function themeCoverageQualityText(value) {
+    const text = String(value || "").toLowerCase();
+
+    if (text === "high") {
+        return "高";
+    }
+
+    if (text === "medium") {
+        return "中";
+    }
+
+    if (text === "low") {
+        return "低";
+    }
+
+    return "未知";
+}
+
+function themeCoverageQualityBadgeClass(value) {
+    const text = String(value || "").toLowerCase();
+
+    if (text === "high") {
+        return "green";
+    }
+
+    if (text === "medium") {
+        return "amber";
+    }
+
+    if (text === "low") {
+        return "red";
+    }
+
+    return "blue";
+}
+
+function getThemeCoverageSummary() {
+    return cachedThemeCoverageAudit?.summary || {};
+}
+
+function getThemeCoverageMajorRows() {
+    return asArray(cachedThemeCoverageAudit?.major_coverage);
+}
+
+function findThemeCoverageMajor(majorThemeId) {
+    return getThemeCoverageMajorRows().find(
+        item => item.major_theme_id === majorThemeId
+    ) || null;
+}
+
+function themeCoverageSummaryText() {
+    const summary = getThemeCoverageSummary();
+
+    if (!summary || Object.keys(summary).length === 0) {
+        return "覆盖审计：等待加载";
+    }
+
+    return [
+        `覆盖质量 ${themeCoverageQualityText(summary.overall_quality)}`,
+        `行情归类率 ${themeCoveragePercent(summary.mapped_market_symbol_ratio)}`,
+        `核心覆盖率 ${themeCoveragePercent(summary.core_coverage_ratio)}`,
+        `重要未归类 ${summary.important_unmapped_symbol_count ?? 0}`,
+        `代表股问题 ${summary.representative_finding_count ?? 0}`
+    ].join(" ｜ ");
+}
+
+function themeCoverageMajorText(majorThemeId) {
+    const audit = findThemeCoverageMajor(majorThemeId);
+
+    if (!audit) {
+        return "覆盖审计：当前大方向暂无覆盖审计数据。";
+    }
+
+    return [
+        `普通覆盖 ${audit.matched_symbol_count ?? 0} / ${audit.expected_symbol_count ?? 0}`,
+        `核心覆盖 ${audit.core_matched_symbol_count ?? 0} / ${audit.core_expected_symbol_count ?? 0}`,
+        `核心覆盖率 ${themeCoveragePercent(audit.core_coverage_ratio)}`,
+        `低覆盖细分 ${audit.low_core_coverage_subtheme_count ?? audit.low_coverage_subtheme_count ?? 0}`
+    ].join(" ｜ ");
+}
+
 function getThemeMajorRows() {
     return asArray(cachedThemeStrength?.major_themes);
 }
@@ -1139,6 +1231,8 @@ function renderSelectedMajorTheme() {
     );
 
     if (reasonBox) {
+        const coverageAudit = findThemeCoverageMajor(major.major_theme_id);
+
         reasonBox.innerHTML = `
             <div class="summary-item">
                 ${esc(major.main_reason || major.reason || "暂无原因说明")}
@@ -1147,6 +1241,13 @@ function renderSelectedMajorTheme() {
                 覆盖标的：${esc(major.matched_symbol_count ?? 0)} / ${esc(major.total_symbol_count ?? 0)}
                 ｜ 强细分：${esc(major.hot_subtheme_count ?? 0)}
                 ｜ 细分数量：${esc(major.subtheme_count ?? 0)}
+            </div>
+            <div class="summary-item">
+                覆盖审计：${esc(themeCoverageMajorText(major.major_theme_id))}
+            </div>
+            <div class="summary-item">
+                可信度：<span class="badge ${themeCoverageQualityBadgeClass(coverageAudit?.core_coverage_level)}">${esc(themeCoverageQualityText(coverageAudit?.core_coverage_level))}</span>
+                ｜ ${esc(coverageAudit?.core_coverage_message || "等待核心代表股覆盖审计")}
             </div>
         `;
     }
@@ -1351,17 +1452,32 @@ function clearThemeGridSelection() {
 }
 
 async function loadThemeGrid() {
-    const data = await fetchJsonSingleFlight(
-        "/api/themes/strength",
-        {
-            timeoutMs: 45000
-        }
-    );
+    const [strengthData, coverageData] = await Promise.all([
+        fetchJsonSingleFlight(
+            "/api/themes/strength",
+            {
+                timeoutMs: 45000
+            }
+        ),
 
-    if (data.ok === false) {
+        fetchJsonSingleFlight(
+            "/api/themes/coverage-audit",
+            {
+                timeoutMs: 45000
+            }
+        )
+    ]);
+
+    if (coverageData && coverageData.ok !== false) {
+        cachedThemeCoverageAudit = coverageData;
+    } else {
+        cachedThemeCoverageAudit = null;
+    }
+
+    if (strengthData.ok === false) {
         setText(
             "themeGridMessage",
-            `状态：读取主题热力图失败：${data.message || "--"}`
+            `状态：读取主题热力图失败：${strengthData.message || "--"}`
         );
 
         setText(
@@ -1380,9 +1496,11 @@ async function loadThemeGrid() {
         return;
     }
 
-    cachedThemeStrength = data;
+    cachedThemeStrength = strengthData;
 
     const majorRows = getThemeMajorRows();
+    const coverageSummary = getThemeCoverageSummary();
+    const coverageFailed = coverageData && coverageData.ok === false;
 
     if (
         selectedMajorThemeId
@@ -1401,14 +1519,24 @@ async function loadThemeGrid() {
         selectedSubthemeId = null;
     }
 
+    const coverageMessage = coverageFailed
+        ? `覆盖审计读取失败：${coverageData.message || "--"}`
+        : themeCoverageSummaryText();
+
     setText(
         "themeGridMessage",
-        `状态：${data.message || "市场主线热力图读取成功"} ｜ 大方向 ${majorRows.length} 个`
+        `状态：${strengthData.message || "市场主线热力图读取成功"} ｜ 大方向 ${majorRows.length} 个 ｜ ${coverageMessage}`
     );
 
     setText(
         "themeGridGeneratedAt",
-        `最近评分时间：${friendlyTime(data.generated_at, "--")}`
+        `最近评分时间：${friendlyTime(strengthData.generated_at, "--")}`
+        + ` ｜ 覆盖审计时间：${friendlyTime(cachedThemeCoverageAudit?.generated_at, "--")}`
+        + (
+            coverageSummary.quality_message
+                ? ` ｜ ${coverageSummary.quality_message}`
+                : ""
+        )
     );
 
     renderMajorThemeGrid();

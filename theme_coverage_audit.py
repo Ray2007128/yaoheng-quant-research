@@ -32,7 +32,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 import theme_universe
 
 
-MODULE_VERSION = "1.0.0"
+MODULE_VERSION = "1.1.0"
 RESEARCH_MODE = "simulation_only"
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -390,6 +390,71 @@ def get_symbol_theme_mappings(symbol: str) -> List[Dict[str, Any]]:
     return build_theme_symbol_index().get(clean_symbol, [])
 
 
+def build_core_symbol_index() -> Dict[str, List[Dict[str, Any]]]:
+    """
+    从 theme_universe.get_theme_tree() 构建：
+    core_symbol -> [theme mapping, theme mapping, ...]
+
+    core_symbols 是主题覆盖审计的关键字段：
+    - symbols 可以很宽，用于扩散度和跟随验证。
+    - core_symbols 是核心代表股，漏掉会显著影响热力图可信度。
+    """
+    theme_tree = theme_universe.get_theme_tree()
+    index: Dict[str, List[Dict[str, Any]]] = {}
+
+    for major_theme_id, major_theme in theme_tree.items():
+        major_name = (
+            major_theme.get("display_name")
+            or major_theme.get("name")
+            or major_theme_id
+        )
+
+        for subtheme_id, subtheme in major_theme.get("subthemes", {}).items():
+            subtheme_name = subtheme.get("name") or subtheme_id
+
+            for symbol in as_list(subtheme.get("core_symbols")):
+                clean_symbol = normalize_symbol(symbol)
+
+                if not clean_symbol:
+                    continue
+
+                index.setdefault(clean_symbol, []).append(
+                    {
+                        "major_theme_id": major_theme_id,
+                        "major_theme_name": major_name,
+                        "subtheme_id": subtheme_id,
+                        "subtheme_name": subtheme_name,
+                    }
+                )
+
+    return index
+
+
+def build_theme_core_symbol_set() -> Set[str]:
+    return set(build_core_symbol_index().keys())
+
+
+def get_subtheme_core_symbols(subtheme: Dict[str, Any]) -> List[str]:
+    core_symbols = [
+        normalize_symbol(symbol)
+        for symbol in as_list(subtheme.get("core_symbols"))
+        if normalize_symbol(symbol)
+    ]
+
+    if core_symbols:
+        return core_symbols
+
+    # 兼容旧主题库：如果某个细分板块暂时没有 core_symbols，
+    # 就把前 3 个 symbols 当作临时核心代表股，避免审计字段为空。
+    fallback_symbols = [
+        normalize_symbol(symbol)
+        for symbol in as_list(subtheme.get("symbols"))
+        if normalize_symbol(symbol)
+    ]
+
+    return fallback_symbols[:3]
+
+
 # ============================================================
 # 未归类股票审计
 # ============================================================
@@ -533,6 +598,8 @@ def audit_subtheme_coverage(
         if normalize_symbol(symbol)
     ]
 
+    core_symbols = get_subtheme_core_symbols(subtheme)
+
     matched_symbols = [
         symbol
         for symbol in expected_symbols
@@ -545,14 +612,44 @@ def audit_subtheme_coverage(
         if symbol not in market_symbol_set
     ]
 
+    core_matched_symbols = [
+        symbol
+        for symbol in core_symbols
+        if symbol in market_symbol_set
+    ]
+
+    core_missing_symbols = [
+        symbol
+        for symbol in core_symbols
+        if symbol not in market_symbol_set
+    ]
+
     coverage_ratio = (
         len(matched_symbols) / max(1, len(expected_symbols))
+    )
+
+    core_coverage_ratio = (
+        len(core_matched_symbols) / max(1, len(core_symbols))
     )
 
     level = coverage_level(
         coverage_ratio=coverage_ratio,
         matched_count=len(matched_symbols),
     )
+
+    core_level = coverage_level(
+        coverage_ratio=core_coverage_ratio,
+        matched_count=len(core_matched_symbols),
+    )
+
+    core_warning = ""
+
+    if core_symbols and not core_matched_symbols:
+        core_warning = "核心代表股当前没有进入行情池，主题热力图可信度较低。"
+    elif core_symbols and core_coverage_ratio < 0.5:
+        core_warning = "核心代表股行情覆盖不足，主题分数需要谨慎参考。"
+    else:
+        core_warning = "核心代表股覆盖尚可。"
 
     return {
         "major_theme_id": major_theme_id,
@@ -568,8 +665,17 @@ def audit_subtheme_coverage(
         "matched_symbols": matched_symbols,
         "missing_symbols": missing_symbols[:30],
         "missing_symbols_truncated": len(missing_symbols) > 30,
+        "core_expected_symbol_count": len(core_symbols),
+        "core_matched_symbol_count": len(core_matched_symbols),
+        "core_missing_symbol_count": len(core_missing_symbols),
+        "core_coverage_ratio": round(core_coverage_ratio, 4),
+        "core_coverage_level": core_level,
+        "core_coverage_message": core_warning,
+        "core_symbols": core_symbols,
+        "core_matched_symbols": core_matched_symbols,
+        "core_missing_symbols": core_missing_symbols[:30],
+        "core_missing_symbols_truncated": len(core_missing_symbols) > 30,
     }
-
 
 def audit_major_theme_coverage(
     major_theme_id: str,
@@ -586,16 +692,37 @@ def audit_major_theme_coverage(
         for item in subtheme_audits
     )
 
+    core_expected_total = sum(
+        safe_int(item.get("core_expected_symbol_count"))
+        for item in subtheme_audits
+    )
+
+    core_matched_total = sum(
+        safe_int(item.get("core_matched_symbol_count"))
+        for item in subtheme_audits
+    )
+
     coverage_ratio = matched_total / max(1, expected_total)
+    core_coverage_ratio = core_matched_total / max(1, core_expected_total)
 
     low_subtheme_count = sum(
         item.get("coverage_level") in ["none", "low"]
         for item in subtheme_audits
     )
 
+    low_core_subtheme_count = sum(
+        item.get("core_coverage_level") in ["none", "low"]
+        for item in subtheme_audits
+    )
+
     level = coverage_level(
         coverage_ratio=coverage_ratio,
         matched_count=matched_total,
+    )
+
+    core_level = coverage_level(
+        coverage_ratio=core_coverage_ratio,
+        matched_count=core_matched_total,
     )
 
     return {
@@ -611,8 +738,15 @@ def audit_major_theme_coverage(
         "coverage_ratio": round(coverage_ratio, 4),
         "coverage_level": level,
         "coverage_message": coverage_message(level),
+        "core_expected_symbol_count": core_expected_total,
+        "core_matched_symbol_count": core_matched_total,
+        "core_missing_symbol_count": max(0, core_expected_total - core_matched_total),
+        "core_coverage_ratio": round(core_coverage_ratio, 4),
+        "core_coverage_level": core_level,
+        "core_coverage_message": coverage_message(core_level),
         "subtheme_count": len(subtheme_audits),
         "low_coverage_subtheme_count": low_subtheme_count,
+        "low_core_coverage_subtheme_count": low_core_subtheme_count,
         "low_coverage_subthemes": [
             {
                 "subtheme_id": item.get("subtheme_id"),
@@ -621,12 +755,18 @@ def audit_major_theme_coverage(
                 "coverage_level": item.get("coverage_level"),
                 "matched_symbol_count": item.get("matched_symbol_count"),
                 "expected_symbol_count": item.get("expected_symbol_count"),
+                "core_coverage_ratio": item.get("core_coverage_ratio"),
+                "core_coverage_level": item.get("core_coverage_level"),
+                "core_matched_symbol_count": item.get("core_matched_symbol_count"),
+                "core_expected_symbol_count": item.get("core_expected_symbol_count"),
             }
             for item in subtheme_audits
-            if item.get("coverage_level") in ["none", "low"]
+            if (
+                item.get("coverage_level") in ["none", "low"]
+                or item.get("core_coverage_level") in ["none", "low"]
+            )
         ][:10],
     }
-
 
 def audit_theme_coverage(
     normalized_market_rows: List[Dict[str, Any]],
@@ -837,7 +977,10 @@ def build_recommendations(
     low_coverage_majors = [
         item
         for item in major_audits
-        if item.get("coverage_level") in ["none", "low"]
+        if (
+            item.get("coverage_level") in ["none", "low"]
+            or item.get("core_coverage_level") in ["none", "low"]
+        )
     ]
 
     for item in low_coverage_majors[:8]:
@@ -848,9 +991,14 @@ def build_recommendations(
                 "major_theme_id": item.get("major_theme_id"),
                 "message": (
                     f"{item.get('major_theme_name')} 行情覆盖偏低，"
-                    f"matched {item.get('matched_symbol_count')} / {item.get('expected_symbol_count')}。"
+                    f"普通覆盖 matched {item.get('matched_symbol_count')} / {item.get('expected_symbol_count')}，"
+                    f"核心覆盖 matched {item.get('core_matched_symbol_count')} / {item.get('core_expected_symbol_count')}。"
                 ),
-                "reason": item.get("coverage_message"),
+                "reason": (
+                    item.get("core_coverage_message")
+                    if item.get("core_coverage_level") in ["none", "low"]
+                    else item.get("coverage_message")
+                ),
             }
         )
 
@@ -919,18 +1067,45 @@ def build_theme_coverage_audit(
 
     mapped_ratio = mapped_market_symbol_count / max(1, market_symbol_count)
 
+    core_expected_symbol_count = sum(
+        safe_int(item.get("core_expected_symbol_count"))
+        for item in subtheme_audits
+    )
+
+    core_matched_symbol_count = sum(
+        safe_int(item.get("core_matched_symbol_count"))
+        for item in subtheme_audits
+    )
+
+    core_missing_symbol_count = max(
+        0,
+        core_expected_symbol_count - core_matched_symbol_count,
+    )
+
+    core_coverage_ratio = (
+        core_matched_symbol_count / max(1, core_expected_symbol_count)
+    )
+
+    low_core_coverage_major_count = sum(
+        item.get("core_coverage_level") in ["none", "low"]
+        for item in major_audits
+    )
+
     if important_unmapped_count > 0:
         overall_quality = "low"
         quality_message = "存在重要行情标的未归类，主题热力图可能明显失真。"
-    elif mapped_ratio >= 0.80:
+    elif core_coverage_ratio < 0.35:
+        overall_quality = "low"
+        quality_message = "核心代表股行情覆盖偏低，主题热力图可信度偏低。"
+    elif mapped_ratio >= 0.80 and core_coverage_ratio >= 0.65:
         overall_quality = "high"
-        quality_message = "行情池大部分股票已有主题归类，热力图覆盖质量较好。"
-    elif mapped_ratio >= 0.50:
+        quality_message = "行情池大部分股票已有主题归类，核心代表股覆盖较好。"
+    elif mapped_ratio >= 0.50 and core_coverage_ratio >= 0.45:
         overall_quality = "medium"
-        quality_message = "行情池部分股票未归类，热力图可参考，但需关注覆盖缺口。"
+        quality_message = "行情池与核心代表股覆盖中等，热力图可参考，但需关注覆盖缺口。"
     else:
         overall_quality = "low"
-        quality_message = "行情池大量股票未归类，热力图可信度偏低。"
+        quality_message = "行情池或核心代表股覆盖不足，热力图可信度偏低。"
 
     snapshot = {
         "ok": True,
@@ -946,6 +1121,11 @@ def build_theme_coverage_audit(
             "mapped_market_symbol_ratio": round(mapped_ratio, 4),
             "important_unmapped_symbol_count": important_unmapped_count,
             "representative_finding_count": len(representative_findings),
+            "core_expected_symbol_count": core_expected_symbol_count,
+            "core_matched_symbol_count": core_matched_symbol_count,
+            "core_missing_symbol_count": core_missing_symbol_count,
+            "core_coverage_ratio": round(core_coverage_ratio, 4),
+            "low_core_coverage_major_count": low_core_coverage_major_count,
             "overall_quality": overall_quality,
             "quality_message": quality_message,
         },
@@ -957,8 +1137,9 @@ def build_theme_coverage_audit(
         "methodology": {
             "purpose": "检查主题热力图的数据覆盖质量，避免漏掉代表性股票导致主题分数失真。",
             "important_rule": "行情池中存在但未归类的 critical/high priority 股票，会直接降低主题热力图总体可信度。",
+            "core_symbol_rule": "core_symbols 是各主题核心代表股。普通 symbols 覆盖不足会影响扩散判断，core_symbols 覆盖不足会影响主题主线判断。",
             "spcx_example": "如果 SPCX 在 /api/market/snapshot 中存在，但 /api/themes/symbol/SPCX 返回空，则商业航天主题分数不应直接信任。",
-            "next_step": "把审计结果接入 main.py API，再在 Dashboard 热力图旁显示覆盖质量和修复建议。",
+            "next_step": "把审计结果接入 Dashboard 热力图旁，展示覆盖质量、核心代表股覆盖和修复建议。",
         },
     }
 
