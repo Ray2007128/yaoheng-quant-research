@@ -546,6 +546,171 @@
             </section>
 
 
+            <section class="panel theme-dashboard-panel">
+
+                <div class="decision-header">
+
+                    <div>
+
+                        <h2>
+                            市场主线热力图
+                        </h2>
+
+                        <p id="themeGridMessage">
+                            状态：等待加载
+                        </p>
+
+                        <p
+                            id="themeGridGeneratedAt"
+                            class="research-note"
+                        >
+                            最近评分时间：--
+                        </p>
+
+                    </div>
+
+                    <button
+                        class="gray"
+                        onclick="loadThemeGrid()"
+                    >
+                        刷新主线热力图
+                    </button>
+
+                </div>
+
+                <p class="research-note">
+                    上方方格展示大方向评分。每个方格显示今日评分与 7 天评分，分数越高蓝色越深。点击大方向后，下方展示细分板块、评分变化、今日原因和对应股票。
+                </p>
+
+                <div
+                    id="majorThemeGrid"
+                    class="major-theme-grid"
+                >
+
+                    <div class="summary-item">
+                        等待主题评分数据
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel theme-detail-panel">
+
+                <div class="decision-header">
+
+                    <div>
+
+                        <h2 id="selectedMajorThemeTitle">
+                            细分板块
+                        </h2>
+
+                        <p id="selectedMajorThemeSummary">
+                            点击上方大方向方格后，查看其下属细分行业 / 产业链环节。
+                        </p>
+
+                    </div>
+
+                    <button
+                        class="gray"
+                        onclick="clearThemeGridSelection()"
+                    >
+                        清除选择
+                    </button>
+
+                </div>
+
+                <div
+                    class="summary-box"
+                    id="selectedMajorThemeReason"
+                >
+
+                    <div class="summary-item">
+                        暂无选中大方向。
+                    </div>
+
+                </div>
+
+                <div class="table-wrap">
+
+                    <table class="theme-subtheme-table">
+
+                        <thead>
+
+                            <tr>
+                                <th>细分板块</th>
+                                <th>今日</th>
+                                <th>7天</th>
+                                <th>变化</th>
+                                <th>今日原因</th>
+                                <th>股票</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="subthemeScoreTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel theme-symbol-panel">
+
+                <h2>
+                    细分板块股票详情
+                </h2>
+
+                <p
+                    id="selectedSubthemeMessage"
+                    class="research-note"
+                >
+                    点击细分板块后，查看该板块内的股票评分、涨跌幅、量比、方向和风险。
+                </p>
+
+                <div
+                    class="summary-box"
+                    id="selectedSubthemeSummary"
+                >
+
+                    <div class="summary-item">
+                        暂无选中细分板块。
+                    </div>
+
+                </div>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Symbol</th>
+                                <th>综合分</th>
+                                <th>涨跌幅</th>
+                                <th>量比</th>
+                                <th>方向</th>
+                                <th>风险</th>
+                                <th>价格</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="themeSymbolDetailTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
             <section class="panel">
 
                 <h2>

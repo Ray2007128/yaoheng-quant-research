@@ -1079,3 +1079,466 @@ td.expr{
             column;
     }
 }
+
+
+/* ==========================================================
+   市场主线蓝白热力图
+   ========================================================== */
+
+.theme-dashboard-panel{
+    overflow:
+        visible;
+}
+
+
+.major-theme-grid{
+    display:
+        grid;
+
+    grid-template-columns:
+        repeat(
+            auto-fill,
+            minmax(
+                150px,
+                1fr
+            )
+        );
+
+    gap:
+        12px;
+
+    margin-top:
+        16px;
+}
+
+
+.major-theme-card{
+    min-height:
+        132px;
+
+    padding:
+        14px;
+
+    margin:
+        0;
+
+    border:
+        1px solid
+        var(
+            --border
+        );
+
+    border-radius:
+        16px;
+
+    background:
+        #ffffff;
+
+    color:
+        var(
+            --text
+        );
+
+    text-align:
+        left;
+
+    box-shadow:
+        0 6px 18px
+        rgba(
+            15,
+            23,
+            42,
+            0.04
+        );
+
+    cursor:
+        pointer;
+
+    transition:
+        transform 0.15s ease,
+        box-shadow 0.15s ease,
+        border-color 0.15s ease,
+        background 0.15s ease;
+}
+
+
+.major-theme-card:hover{
+    transform:
+        translateY(
+            -2px
+        );
+
+    box-shadow:
+        0 10px 26px
+        rgba(
+            37,
+            99,
+            235,
+            0.12
+        );
+
+    border-color:
+        rgba(
+            37,
+            99,
+            235,
+            0.42
+        );
+}
+
+
+.major-theme-card.selected{
+    outline:
+        3px solid
+        rgba(
+            37,
+            99,
+            235,
+            0.20
+        );
+
+    border-color:
+        var(
+            --blue
+        );
+}
+
+
+.major-theme-name{
+    min-height:
+        38px;
+
+    margin-bottom:
+        12px;
+
+    font-size:
+        15px;
+
+    font-weight:
+        850;
+
+    line-height:
+        1.35;
+}
+
+
+.major-theme-score-row{
+    display:
+        flex;
+
+    align-items:
+        center;
+
+    justify-content:
+        space-between;
+
+    padding:
+        6px
+        0;
+
+    border-top:
+        1px solid
+        rgba(
+            255,
+            255,
+            255,
+            0.42
+        );
+
+    font-size:
+        13px;
+}
+
+
+.major-theme-score-row span{
+    opacity:
+        0.82;
+}
+
+
+.major-theme-score-row strong{
+    font-size:
+        20px;
+
+    font-weight:
+        900;
+}
+
+
+.major-theme-change{
+    margin-top:
+        8px;
+
+    padding:
+        5px
+        8px;
+
+    border-radius:
+        999px;
+
+    display:
+        inline-flex;
+
+    align-items:
+        center;
+
+    gap:
+        4px;
+
+    font-size:
+        12px;
+
+    font-weight:
+        800;
+
+    background:
+        rgba(
+            255,
+            255,
+            255,
+            0.68
+        );
+}
+
+
+/* 蓝白热力等级：分数越高，蓝色越深 */
+
+.theme-heat-level-0{
+    background:
+        #ffffff;
+
+    color:
+        #344054;
+}
+
+
+.theme-heat-level-1{
+    background:
+        #eff6ff;
+
+    color:
+        #1d4ed8;
+}
+
+
+.theme-heat-level-2{
+    background:
+        #dbeafe;
+
+    color:
+        #1e40af;
+}
+
+
+.theme-heat-level-3{
+    background:
+        #93c5fd;
+
+    color:
+        #0f172a;
+}
+
+
+.theme-heat-level-4{
+    background:
+        #3b82f6;
+
+    color:
+        #ffffff;
+}
+
+
+.theme-heat-level-5{
+    background:
+        linear-gradient(
+            135deg,
+            #1d4ed8,
+            #172554
+        );
+
+    color:
+        #ffffff;
+}
+
+
+.theme-change-up{
+    color:
+        var(
+            --green
+        );
+}
+
+
+.theme-change-down{
+    color:
+        var(
+            --red
+        );
+}
+
+
+.theme-change-flat{
+    color:
+        #475467;
+}
+
+
+.theme-heat-level-4 .theme-change-up,
+.theme-heat-level-5 .theme-change-up,
+.theme-heat-level-4 .theme-change-down,
+.theme-heat-level-5 .theme-change-down,
+.theme-heat-level-4 .theme-change-flat,
+.theme-heat-level-5 .theme-change-flat{
+    background:
+        rgba(
+            255,
+            255,
+            255,
+            0.18
+        );
+
+    color:
+        #ffffff;
+}
+
+
+.theme-detail-panel,
+.theme-symbol-panel{
+    overflow-x:
+        auto;
+}
+
+
+.theme-subtheme-table tbody tr{
+    cursor:
+        pointer;
+}
+
+
+.theme-subtheme-table tbody tr:hover{
+    background:
+        var(
+            --blue-soft
+        );
+}
+
+
+.theme-subtheme-table tbody tr.selected-row{
+    background:
+        #dbeafe;
+}
+
+
+.theme-point-pill{
+    display:
+        inline-flex;
+
+    align-items:
+        center;
+
+    justify-content:
+        center;
+
+    min-width:
+        42px;
+
+    padding:
+        5px
+        9px;
+
+    border-radius:
+        999px;
+
+    font-size:
+        13px;
+
+    font-weight:
+        850;
+
+    border:
+        1px solid
+        rgba(
+            37,
+            99,
+            235,
+            0.16
+        );
+}
+
+
+.theme-point-pill.soft{
+    color:
+        var(
+            --blue
+        );
+
+    background:
+        var(
+            --blue-soft
+        );
+}
+
+
+.theme-subtheme-table td:nth-child(5){
+    min-width:
+        280px;
+
+    line-height:
+        1.55;
+}
+
+
+.theme-subtheme-table td:nth-child(6){
+    min-width:
+        220px;
+}
+
+
+@media(
+    max-width:
+        1000px
+){
+    .major-theme-grid{
+        grid-template-columns:
+            repeat(
+                auto-fill,
+                minmax(
+                    140px,
+                    1fr
+                )
+            );
+    }
+}
+
+
+@media(
+    max-width:
+        620px
+){
+    .major-theme-grid{
+        grid-template-columns:
+            1fr
+            1fr;
+
+        gap:
+            10px;
+    }
+
+    .major-theme-card{
+        min-height:
+            126px;
+
+        padding:
+            12px;
+    }
+
+    .major-theme-name{
+        font-size:
+            14px;
+    }
+
+    .major-theme-score-row strong{
+        font-size:
+            18px;
+    }
+}
