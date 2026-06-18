@@ -3772,6 +3772,466 @@ async function dryRunStorageCleanup() {
 
 
 
+
+/* ==========================================================
+   最终事件分展示覆盖层
+
+   目的：
+   1. 把后端 theme_strength_engine.py 输出的事件分字段展示到热力图。
+   2. 不改变后端接口。
+   3. 不删除原有市场主线、覆盖审计、细分板块和股票明细功能。
+   4. 若后续需要回退，删除本区块即可。
+   ========================================================== */
+
+function themeEventScoreText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "0.0";
+    }
+
+    const prefix = number > 0 ? "+" : "";
+    return `${prefix}${number.toFixed(1)}`;
+}
+
+function themeEventScoreClass(value) {
+    const number = Number(value);
+
+    if (number > 0) {
+        return "green-text";
+    }
+
+    if (number < 0) {
+        return "red-text";
+    }
+
+    return "";
+}
+
+function themeEventCountText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number) || number <= 0) {
+        return "0 条";
+    }
+
+    return `${number} 条`;
+}
+
+function themeTopEventTitle(item) {
+    if (!item || typeof item !== "object") {
+        return "--";
+    }
+
+    return (
+        item.title
+        || item.event_title
+        || item.headline
+        || item.reason
+        || "--"
+    );
+}
+
+function themeTopEventScore(item) {
+    if (!item || typeof item !== "object") {
+        return 0;
+    }
+
+    return (
+        item.current_score
+        ?? item.event_score
+        ?? item.score
+        ?? 0
+    );
+}
+
+function renderThemeTopEventsHtml(events, limit = 3) {
+    const rows = asArray(events).slice(0, limit);
+
+    if (!rows.length) {
+        return `<div class="summary-item">暂无事件明细。</div>`;
+    }
+
+    return rows.map(item => {
+        const score = themeTopEventScore(item);
+        const scoreClass = themeEventScoreClass(score);
+
+        return `
+            <div class="summary-item">
+                <strong class="${scoreClass}">
+                    ${esc(themeEventScoreText(score))}
+                </strong>
+                ｜ ${esc(themeTopEventTitle(item))}
+                ｜ ${esc(item.source || "--")}
+                ｜ ${esc(friendlyTime(item.published_at || item.created_at, "--"))}
+            </div>
+        `;
+    }).join("");
+}
+
+function themeEventSummaryLine(item) {
+    const count = Number(item?.event_count ?? 0);
+    const score = Number(item?.event_score_total ?? item?.event_score_component ?? 0);
+    const positive = Number(item?.positive_event_score ?? 0);
+    const negative = Number(item?.negative_event_score ?? 0);
+
+    if (!count || !Number.isFinite(count)) {
+        return "事件分：0.0 ｜ 事件：0 条";
+    }
+
+    return [
+        `事件分：${themeEventScoreText(score)}`,
+        `事件：${themeEventCountText(count)}`,
+        `利好：${themeEventScoreText(positive)}`,
+        `利空：${themeEventScoreText(negative)}`
+    ].join(" ｜ ");
+}
+
+function renderMajorThemeGrid() {
+    const grid = document.getElementById("majorThemeGrid");
+
+    if (!grid) {
+        return;
+    }
+
+    const rows = getThemeMajorRows();
+
+    grid.innerHTML = "";
+
+    if (!rows.length) {
+        grid.innerHTML = `
+            <div class="summary-item">
+                暂无主题评分数据。等待行情和主题评分初始化。
+            </div>
+        `;
+        return;
+    }
+
+    rows.forEach(item => {
+        const isSelected = item.major_theme_id === selectedMajorThemeId;
+        const heatClass = themeHeatLevelClass(item.heat_level);
+        const changePoints = item.score_change_points ?? 0;
+        const changeClass = themeChangeClass(changePoints);
+        const eventScore = item.event_score_total ?? item.event_score_component ?? 0;
+        const eventCount = item.event_count ?? 0;
+        const eventClass = themeEventScoreClass(eventScore);
+
+        grid.innerHTML += `
+            <button
+                class="major-theme-card ${heatClass} ${isSelected ? "selected" : ""}"
+                data-major-theme-id="${esc(item.major_theme_id)}"
+                type="button"
+            >
+                <div class="major-theme-name">
+                    ${esc(item.major_display_name || item.major_theme_name || item.name || "--")}
+                </div>
+
+                <div class="major-theme-score-row">
+                    <span>今日</span>
+                    <strong>${esc(themePointsText(item.today_points_text ?? item.today_points))}</strong>
+                </div>
+
+                <div class="major-theme-score-row">
+                    <span>7天</span>
+                    <strong>${esc(themePointsText(item.seven_day_points_text ?? item.seven_day_points))}</strong>
+                </div>
+
+                <div class="major-theme-score-row">
+                    <span>事件</span>
+                    <strong class="${eventClass}">
+                        ${esc(themeEventScoreText(eventScore))}
+                    </strong>
+                </div>
+
+                <div class="major-theme-change ${changeClass}">
+                    ${esc(themeChangeArrow(changePoints))}
+                    ${esc(item.score_change_label || "--")}
+                    ｜ 事件 ${esc(themeEventCountText(eventCount))}
+                </div>
+            </button>
+        `;
+    });
+
+    grid.querySelectorAll(".major-theme-card").forEach(button => {
+        button.addEventListener("click", () => {
+            selectMajorTheme(button.dataset.majorThemeId);
+        });
+    });
+}
+
+function renderSelectedMajorTheme() {
+    const table = document.getElementById("subthemeScoreTable");
+    const reasonBox = document.getElementById("selectedMajorThemeReason");
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    const major = findMajorTheme(selectedMajorThemeId);
+
+    if (!major) {
+        setText("selectedMajorThemeTitle", "细分板块");
+        setText("selectedMajorThemeSummary", "点击上方大方向方格后，查看其下属细分行业 / 产业链环节。");
+
+        if (reasonBox) {
+            reasonBox.innerHTML = `
+                <div class="summary-item">
+                    暂无选中大方向。
+                </div>
+            `;
+        }
+
+        table.innerHTML = `
+            <tr>
+                <td colspan="6">
+                    尚未选择大方向
+                </td>
+            </tr>
+        `;
+
+        renderSelectedSubtheme();
+        return;
+    }
+
+    setText(
+        "selectedMajorThemeTitle",
+        `${major.major_display_name || major.major_theme_name || "--"}：细分板块`
+    );
+
+    setText(
+        "selectedMajorThemeSummary",
+        `今日 ${themePointsText(major.today_points_text ?? major.today_points)} ｜ 7天 ${themePointsText(major.seven_day_points_text ?? major.seven_day_points)} ｜ ${major.score_change_label || "--"} ｜ ${themeEventSummaryLine(major)}`
+    );
+
+    if (reasonBox) {
+        const coverageAudit = findThemeCoverageMajor(major.major_theme_id);
+        const eventScore = major.event_score_total ?? major.event_score_component ?? 0;
+
+        reasonBox.innerHTML = `
+            <div class="summary-item">
+                ${esc(major.main_reason || major.reason || "暂无原因说明")}
+            </div>
+            <div class="summary-item">
+                事件影响：
+                <strong class="${themeEventScoreClass(eventScore)}">
+                    ${esc(themeEventSummaryLine(major))}
+                </strong>
+            </div>
+            <div class="summary-item">
+                覆盖标的：${esc(major.matched_symbol_count ?? 0)} / ${esc(major.total_symbol_count ?? 0)}
+                ｜ 强细分：${esc(major.hot_subtheme_count ?? 0)}
+                ｜ 细分数量：${esc(major.subtheme_count ?? 0)}
+            </div>
+            <div class="summary-item">
+                覆盖审计：${esc(themeCoverageMajorText(major.major_theme_id))}
+            </div>
+            <div class="summary-item">
+                可信度：<span class="badge ${themeCoverageQualityBadgeClass(coverageAudit?.core_coverage_level)}">${esc(themeCoverageQualityText(coverageAudit?.core_coverage_level))}</span>
+                ｜ ${esc(coverageAudit?.core_coverage_message || "等待核心代表股覆盖审计")}
+            </div>
+            ${renderThemeTopEventsHtml(major.top_events, 3)}
+        `;
+    }
+
+    const subthemes = asArray(major.subthemes);
+
+    if (!subthemes.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="6">
+                    当前大方向暂无细分板块数据
+                </td>
+            </tr>
+        `;
+
+        renderSelectedSubtheme();
+        return;
+    }
+
+    subthemes
+        .slice()
+        .sort((left, right) => Number(right.today_score || 0) - Number(left.today_score || 0))
+        .forEach(item => {
+            const selectedClass = item.subtheme_id === selectedSubthemeId ? "selected-row" : "";
+            const changePoints = item.score_change_points ?? 0;
+            const changeClass = themeChangeClass(changePoints);
+            const eventScore = item.event_score_total ?? item.event_score_component ?? 0;
+            const topEvent = asArray(item.top_events)[0];
+            const eventLine = Number(item.event_count || 0) > 0
+                ? `事件 ${themeEventScoreText(eventScore)}｜${themeEventCountText(item.event_count)}｜${themeTopEventTitle(topEvent)}`
+                : "事件 0.0｜0 条";
+
+            table.innerHTML += `
+                <tr
+                    class="subtheme-score-row ${selectedClass}"
+                    data-major-theme-id="${esc(major.major_theme_id)}"
+                    data-subtheme-id="${esc(item.subtheme_id)}"
+                >
+                    <td>
+                        <strong>${esc(item.subtheme_name || item.name || "--")}</strong>
+                    </td>
+                    <td>
+                        <span class="theme-point-pill ${themeHeatLevelClass(item.heat_level)}">
+                            ${esc(themePointsText(item.today_points_text ?? item.today_points))}
+                        </span>
+                    </td>
+                    <td>
+                        <span class="theme-point-pill soft">
+                            ${esc(themePointsText(item.seven_day_points_text ?? item.seven_day_points))}
+                        </span>
+                    </td>
+                    <td class="${changeClass}">
+                        ${esc(themeChangeArrow(changePoints))}
+                        ${esc(item.score_change_label || "--")}
+                    </td>
+                    <td>
+                        <div>${esc(item.today_reason || item.reason || "--")}</div>
+                        <div class="${themeEventScoreClass(eventScore)}">
+                            ${esc(eventLine)}
+                        </div>
+                    </td>
+                    <td class="expr">${esc(item.symbols_text || asArray(item.symbols).join(" / ") || "--")}</td>
+                </tr>
+            `;
+        });
+
+    table.querySelectorAll(".subtheme-score-row").forEach(row => {
+        row.addEventListener("click", () => {
+            selectSubtheme(row.dataset.majorThemeId, row.dataset.subthemeId);
+        });
+    });
+
+    renderSelectedSubtheme();
+}
+
+function renderSelectedSubtheme() {
+    const table = document.getElementById("themeSymbolDetailTable");
+    const summary = document.getElementById("selectedSubthemeSummary");
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    const subtheme = findSubtheme(selectedMajorThemeId, selectedSubthemeId);
+
+    if (!subtheme) {
+        setText(
+            "selectedSubthemeMessage",
+            "点击细分板块后，查看该板块内的股票评分、涨跌幅、量比、方向和风险。"
+        );
+
+        if (summary) {
+            summary.innerHTML = `
+                <div class="summary-item">
+                    暂无选中细分板块。
+                </div>
+            `;
+        }
+
+        table.innerHTML = `
+            <tr>
+                <td colspan="7">
+                    尚未选择细分板块
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    setText(
+        "selectedSubthemeMessage",
+        `${subtheme.subtheme_name || subtheme.name || "--"} ｜ 今日 ${themePointsText(subtheme.today_points_text ?? subtheme.today_points)} ｜ 7天 ${themePointsText(subtheme.seven_day_points_text ?? subtheme.seven_day_points)} ｜ ${subtheme.score_change_label || "--"} ｜ ${themeEventSummaryLine(subtheme)}`
+    );
+
+    if (summary) {
+        const eventScore = subtheme.event_score_total ?? subtheme.event_score_component ?? 0;
+
+        summary.innerHTML = `
+            <div class="summary-item">
+                ${esc(subtheme.today_reason || subtheme.reason || "暂无原因说明")}
+            </div>
+            <div class="summary-item">
+                事件影响：
+                <strong class="${themeEventScoreClass(eventScore)}">
+                    ${esc(themeEventSummaryLine(subtheme))}
+                </strong>
+            </div>
+            ${renderThemeTopEventsHtml(subtheme.top_events, 5)}
+            <div class="summary-item">
+                股票池：${esc(subtheme.symbols_text || asArray(subtheme.symbols).join(" / ") || "--")}
+            </div>
+            <div class="summary-item">
+                ETF：${esc(asArray(subtheme.etfs).join(" / ") || "--")}
+            </div>
+        `;
+    }
+
+    const scoredRows = asArray(subtheme.all_scored_symbols);
+
+    if (!scoredRows.length) {
+        const symbols = asArray(subtheme.symbols);
+
+        if (!symbols.length) {
+            table.innerHTML = `
+                <tr>
+                    <td colspan="7">
+                        当前细分板块暂无股票池
+                    </td>
+                </tr>
+            `;
+            return;
+        }
+
+        symbols.forEach(symbol => {
+            table.innerHTML += `
+                <tr>
+                    <td><strong>${esc(symbol)}</strong></td>
+                    <td>--</td>
+                    <td>--</td>
+                    <td>--</td>
+                    <td>等待行情</td>
+                    <td>--</td>
+                    <td>--</td>
+                </tr>
+            `;
+        });
+
+        return;
+    }
+
+    scoredRows
+        .slice()
+        .sort((left, right) => Number(right.composite_score || 0) - Number(left.composite_score || 0))
+        .forEach(item => {
+            const changeValue = Number(item.change_pct ?? 0);
+            const changeClass = changeValue >= 0 ? "green-text" : "red-text";
+
+            table.innerHTML += `
+                <tr>
+                    <td><strong>${esc(item.symbol || "--")}</strong></td>
+                    <td><strong>${esc(themeScoreText(item.composite_score))}</strong></td>
+                    <td class="${changeClass}">${esc(item.change_pct ?? "--")}%</td>
+                    <td>${esc(item.volume_ratio ?? "--")}</td>
+                    <td>${esc(item.direction || "--")}</td>
+                    <td>
+                        <span class="badge ${riskBadgeClass(item.risk)}">
+                            ${esc(item.risk || "--")}
+                        </span>
+                    </td>
+                    <td>${esc(item.price ?? "--")}</td>
+                </tr>
+            `;
+        });
+}
+
+
+
+
 /* ==========================================================
    页面初始化与自动刷新
    ========================================================== */
