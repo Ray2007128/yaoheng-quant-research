@@ -655,8 +655,1147 @@ def main() -> None:
     print(json.dumps(rows, ensure_ascii=False, indent=2))
 
 
-if __name__ == "__main__":
-    main()
+
+# ============================================================
+# Alpaca News 自动事件评分层
+#
+# 目的：
+# - 直接读取 alpaca_news_ingestor.py 的新闻。
+# - 将新闻自动转成可衰减、可聚合、可解释的事件分。
+# - 给主题热力图提供事件驱动分。
+# - 失败时降级，不影响 main.py 启动。
+# ============================================================
+
+import time as _event_time
+
+
+ALPACA_EVENT_STATUS_FILE = (
+    EVENT_DIR
+    /
+    "alpaca_event_status.json"
+)
+
+NEWS_REFRESH_MIN_INTERVAL_SECONDS = 15 * 60
+
+DEFAULT_NEWS_LOOKBACK_DAYS = 7
+
+DEFAULT_MAX_NEWS_ITEMS = 120
+
+DEFAULT_NEWS_SYMBOL_LIMIT = 80
+
+
+try:
+    import alpaca_news_ingestor as _alpaca_news_ingestor
+
+    ALPACA_NEWS_INGESTOR_AVAILABLE = True
+
+    ALPACA_NEWS_INGESTOR_IMPORT_ERROR = ""
+
+except Exception as _alpaca_import_exc:
+    _alpaca_news_ingestor = None
+
+    ALPACA_NEWS_INGESTOR_AVAILABLE = False
+
+    ALPACA_NEWS_INGESTOR_IMPORT_ERROR = repr(
+        _alpaca_import_exc
+    )
+
+
+_EVENT_SNAPSHOT_BEFORE_ALPACA_LAYER = build_event_score_snapshot
+
+_GET_ACTIVE_THEME_EVENT_SCORES_BEFORE_ALPACA_LAYER = get_active_theme_event_scores
+
+
+def read_alpaca_event_status() -> Dict[str, Any]:
+    return read_json(
+        ALPACA_EVENT_STATUS_FILE,
+        default={
+            "ok":
+                False,
+
+            "last_refresh_at":
+                "--",
+
+            "last_refresh_epoch":
+                0.0,
+
+            "last_message":
+                "尚未刷新 Alpaca News 事件分",
+
+            "last_error":
+                "",
+
+            "last_news_count":
+                0,
+
+            "last_scored_event_count":
+                0,
+        },
+    )
+
+
+def write_alpaca_event_status(
+    payload: Dict[str, Any]
+) -> None:
+    write_json(
+        ALPACA_EVENT_STATUS_FILE,
+        payload,
+    )
+
+
+def seconds_since_last_news_refresh() -> float:
+    status = read_alpaca_event_status()
+
+    last_epoch = safe_float(
+        status.get(
+            "last_refresh_epoch"
+        ),
+        0.0,
+    )
+
+    if last_epoch <= 0:
+        return 10 ** 9
+
+    return max(
+        0.0,
+        _event_time.time()
+        -
+        last_epoch,
+    )
+
+
+def should_refresh_alpaca_news(
+    force: bool = False,
+    min_interval_seconds: int = NEWS_REFRESH_MIN_INTERVAL_SECONDS,
+) -> bool:
+    if force:
+        return True
+
+    elapsed = seconds_since_last_news_refresh()
+
+    return elapsed >= max(
+        60,
+        int(
+            min_interval_seconds
+            or
+            NEWS_REFRESH_MIN_INTERVAL_SECONDS
+        ),
+    )
+
+
+def get_default_news_symbols(
+    max_symbols: int = DEFAULT_NEWS_SYMBOL_LIMIT,
+) -> List[str]:
+    """
+    默认新闻读取股票池。
+
+    第一版不直接依赖 market_data / universe_manager，避免循环依赖。
+    优先使用 theme_universe 的全量股票映射，再用重点主线股票置顶。
+    """
+
+    priority_symbols = [
+        "SPCX",
+        "RKLB",
+        "ASTS",
+        "LUNR",
+        "NVDA",
+        "AMD",
+        "AVGO",
+        "MSFT",
+        "GOOGL",
+        "AMZN",
+        "META",
+        "AAPL",
+        "TSLA",
+        "VRT",
+        "SMCI",
+        "MU",
+        "TSM",
+        "ASML",
+        "FCX",
+        "SCCO",
+        "NEM",
+        "GOLD",
+        "XOM",
+        "CVX",
+        "LLY",
+        "NVO",
+        "XBI",
+        "IBB",
+    ]
+
+    universe_symbols: List[str] = []
+
+    try:
+        raw_symbols = (
+            theme_universe
+            .get_all_symbols()
+        )
+
+        universe_symbols = unique_list(
+            raw_symbols
+        )
+
+    except Exception:
+        universe_symbols = []
+
+    merged = unique_list(
+        priority_symbols
+        +
+        universe_symbols
+    )
+
+    return merged[
+        :
+        max(
+            1,
+            int(
+                max_symbols
+                or
+                DEFAULT_NEWS_SYMBOL_LIMIT
+            ),
+        )
+    ]
+
+
+def normalize_news_event_input(
+    item: Dict[str, Any]
+) -> Dict[str, Any]:
+    """
+    将 alpaca_news_ingestor 的 news item 转成 build_event_score 可识别格式。
+    """
+
+    headline = str(
+        item.get(
+            "headline"
+        )
+        or
+        item.get(
+            "title"
+        )
+        or
+        ""
+    ).strip()
+
+    summary = str(
+        item.get(
+            "summary"
+        )
+        or
+        item.get(
+            "content"
+        )
+        or
+        ""
+    ).strip()
+
+    if not summary:
+        summary = headline
+
+    source = str(
+        item.get(
+            "source"
+        )
+        or
+        "Alpaca News"
+    ).strip()
+
+    published_at = str(
+        item.get(
+            "published_at"
+        )
+        or
+        item.get(
+            "created_at"
+        )
+        or
+        utc_iso()
+    ).strip()
+
+    return {
+        "title":
+            headline,
+
+        "summary":
+            summary,
+
+        "source":
+            source,
+
+        "published_at":
+            published_at,
+
+        "symbols":
+            unique_list(
+                item.get(
+                    "symbols",
+                    [],
+                )
+            ),
+
+        "url":
+            item.get(
+                "url",
+                "",
+            ),
+
+        "raw":
+            item,
+    }
+
+
+def score_news_items(
+    news_items: List[Dict[str, Any]],
+    persist_events: bool = True,
+    max_items: int = DEFAULT_MAX_NEWS_ITEMS,
+) -> Dict[str, Any]:
+    """
+    批量将新闻转成事件分。
+    """
+
+    scored_events: List[Dict[str, Any]] = []
+    failed_items: List[Dict[str, Any]] = []
+
+    clean_max_items = max(
+        1,
+        int(
+            max_items
+            or
+            DEFAULT_MAX_NEWS_ITEMS
+        ),
+    )
+
+    for item in news_items[
+        :
+        clean_max_items
+    ]:
+        if not isinstance(
+            item,
+            dict,
+        ):
+            continue
+
+        normalized = normalize_news_event_input(
+            item
+        )
+
+        if (
+            not normalized.get(
+                "title"
+            )
+            and
+            not normalized.get(
+                "summary"
+            )
+        ):
+            continue
+
+        try:
+            event = build_event_score(
+                title=
+                    normalized.get(
+                        "title",
+                        "",
+                    ),
+
+                summary=
+                    normalized.get(
+                        "summary",
+                        "",
+                    ),
+
+                source=
+                    normalized.get(
+                        "source",
+                        "Alpaca News",
+                    ),
+
+                published_at=
+                    normalized.get(
+                        "published_at",
+                        utc_iso(),
+                    ),
+
+                symbols=
+                    normalized.get(
+                        "symbols",
+                        [],
+                    ),
+
+                url=
+                    normalized.get(
+                        "url",
+                        "",
+                    ),
+
+                market_context=
+                    None,
+
+                raw=
+                    normalized.get(
+                        "raw",
+                        {},
+                    ),
+            )
+
+            if not event.get(
+                "ok"
+            ):
+                failed_items.append(
+                    {
+                        "title":
+                            normalized.get(
+                                "title",
+                                "",
+                            ),
+
+                        "message":
+                            event.get(
+                                "message",
+                                "评分失败",
+                            ),
+                    }
+                )
+
+                continue
+
+            if persist_events:
+                save_result = upsert_event(
+                    event
+                )
+
+                saved_event = (
+                    save_result.get(
+                        "event"
+                    )
+                    if isinstance(
+                        save_result,
+                        dict,
+                    )
+                    else event
+                )
+
+                scored_events.append(
+                    saved_event
+                    or
+                    event
+                )
+
+            else:
+                scored_events.append(
+                    event
+                )
+
+        except Exception as exc:
+            failed_items.append(
+                {
+                    "title":
+                        normalized.get(
+                            "title",
+                            "",
+                        ),
+
+                    "message":
+                        repr(
+                            exc
+                        ),
+                }
+            )
+
+    return {
+        "ok":
+            True,
+
+        "scored_event_count":
+            len(
+                scored_events
+            ),
+
+        "failed_count":
+            len(
+                failed_items
+            ),
+
+        "scored_events":
+            scored_events,
+
+        "failed_items":
+            failed_items[
+                :
+                20
+            ],
+    }
+
+
+def refresh_events_from_alpaca_news(
+    symbols: Optional[Iterable[Any]] = None,
+    lookback_days: int = DEFAULT_NEWS_LOOKBACK_DAYS,
+    limit_per_request: int = 50,
+    max_pages_per_request: int = 1,
+    max_news_items: int = DEFAULT_MAX_NEWS_ITEMS,
+    persist_news_snapshot: bool = True,
+    persist_events: bool = True,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """
+    直接读取 Alpaca News 并生成事件分。
+
+    注意：
+    - 不在 import 时执行。
+    - 有刷新间隔保护。
+    - 失败时返回 ok=False，但不抛出异常。
+    """
+
+    generated_at = utc_iso()
+
+    if not ALPACA_NEWS_INGESTOR_AVAILABLE:
+        result = {
+            "ok":
+                False,
+
+            "message":
+                "alpaca_news_ingestor 不可用，无法自动读取 Alpaca News",
+
+            "detail":
+                ALPACA_NEWS_INGESTOR_IMPORT_ERROR,
+
+            "generated_at":
+                generated_at,
+
+            "news_count":
+                0,
+
+            "scored_event_count":
+                0,
+        }
+
+        write_alpaca_event_status(
+            {
+                **result,
+                "last_refresh_at":
+                    generated_at,
+
+                "last_refresh_epoch":
+                    _event_time.time(),
+
+                "last_message":
+                    result.get(
+                        "message"
+                    ),
+
+                "last_error":
+                    result.get(
+                        "detail",
+                        "",
+                    ),
+
+                "last_news_count":
+                    0,
+
+                "last_scored_event_count":
+                    0,
+            }
+        )
+
+        return result
+
+    if not should_refresh_alpaca_news(
+        force=
+            force,
+    ):
+        status = read_alpaca_event_status()
+
+        return {
+            "ok":
+                True,
+
+            "skipped":
+                True,
+
+            "message":
+                "Alpaca News 事件分刷新间隔未到，已使用缓存事件",
+
+            "last_status":
+                status,
+
+            "seconds_since_last_refresh":
+                round(
+                    seconds_since_last_news_refresh(),
+                    2,
+                ),
+        }
+
+    clean_symbols = unique_list(
+        symbols
+        or
+        get_default_news_symbols()
+    )
+
+    try:
+        news_snapshot = (
+            _alpaca_news_ingestor
+            .fetch_alpaca_news(
+                symbols=
+                    clean_symbols,
+
+                lookback_days=
+                    lookback_days,
+
+                limit_per_request=
+                    limit_per_request,
+
+                max_pages_per_request=
+                    max_pages_per_request,
+
+                persist=
+                    persist_news_snapshot,
+            )
+        )
+
+        news_rows = (
+            news_snapshot.get(
+                "news",
+                []
+            )
+            if isinstance(
+                news_snapshot,
+                dict,
+            )
+            else []
+        )
+
+        score_result = score_news_items(
+            news_items=
+                news_rows,
+
+            persist_events=
+                persist_events,
+
+            max_items=
+                max_news_items,
+        )
+
+        result = {
+            "ok":
+                news_snapshot.get(
+                    "ok",
+                    False,
+                )
+                and
+                score_result.get(
+                    "ok",
+                    False,
+                ),
+
+            "skipped":
+                False,
+
+            "message":
+                "Alpaca News 已读取并转换为事件分",
+
+            "generated_at":
+                generated_at,
+
+            "symbol_count":
+                len(
+                    clean_symbols
+                ),
+
+            "news_count":
+                len(
+                    news_rows
+                ),
+
+            "scored_event_count":
+                score_result.get(
+                    "scored_event_count",
+                    0,
+                ),
+
+            "failed_count":
+                score_result.get(
+                    "failed_count",
+                    0,
+                ),
+
+            "news_summary":
+                news_snapshot.get(
+                    "summary",
+                    {},
+                ),
+
+            "failed_items":
+                score_result.get(
+                    "failed_items",
+                    [],
+                ),
+        }
+
+        write_alpaca_event_status(
+            {
+                **result,
+                "last_refresh_at":
+                    generated_at,
+
+                "last_refresh_epoch":
+                    _event_time.time(),
+
+                "last_message":
+                    result.get(
+                        "message"
+                    ),
+
+                "last_error":
+                    "",
+
+                "last_news_count":
+                    len(
+                        news_rows
+                    ),
+
+                "last_scored_event_count":
+                    score_result.get(
+                        "scored_event_count",
+                        0,
+                    ),
+            }
+        )
+
+        return result
+
+    except Exception as exc:
+        result = {
+            "ok":
+                False,
+
+            "skipped":
+                False,
+
+            "message":
+                "Alpaca News 事件分刷新异常",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "generated_at":
+                generated_at,
+
+            "news_count":
+                0,
+
+            "scored_event_count":
+                0,
+        }
+
+        write_alpaca_event_status(
+            {
+                **result,
+                "last_refresh_at":
+                    generated_at,
+
+                "last_refresh_epoch":
+                    _event_time.time(),
+
+                "last_message":
+                    result.get(
+                        "message"
+                    ),
+
+                "last_error":
+                    result.get(
+                        "detail",
+                        "",
+                    ),
+
+                "last_news_count":
+                    0,
+
+                "last_scored_event_count":
+                    0,
+            }
+        )
+
+        return result
+
+
+def get_event_engine_status() -> Dict[str, Any]:
+    """
+    事件评分引擎状态。
+    """
+
+    alpaca_status = read_alpaca_event_status()
+
+    return {
+        "ok":
+            True,
+
+        "module":
+            "event_scoring_engine",
+
+        "module_version":
+            MODULE_VERSION,
+
+        "research_mode":
+            RESEARCH_MODE,
+
+        "alpaca_news_ingestor_available":
+            ALPACA_NEWS_INGESTOR_AVAILABLE,
+
+        "alpaca_news_ingestor_import_error":
+            ALPACA_NEWS_INGESTOR_IMPORT_ERROR,
+
+        "news_refresh_min_interval_seconds":
+            NEWS_REFRESH_MIN_INTERVAL_SECONDS,
+
+        "default_news_lookback_days":
+            DEFAULT_NEWS_LOOKBACK_DAYS,
+
+        "default_news_symbol_limit":
+            DEFAULT_NEWS_SYMBOL_LIMIT,
+
+        "alpaca_event_status":
+            alpaca_status,
+
+        "stored_event_count":
+            len(
+                load_events()
+            ),
+    }
+
+
+def get_active_theme_event_scores(
+    max_age_hours: int = 168,
+    include_decayed: bool = True,
+    refresh_news: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    main.py / theme_strength_engine 稳定调用入口。
+
+    默认 refresh_news=False，避免主题热力图高频轮询时频繁请求 Alpaca News。
+    """
+
+    if refresh_news:
+        refresh_events_from_alpaca_news(
+            force=
+                False,
+        )
+
+    events = filter_events_by_max_age_hours(
+        max_age_hours=
+            max_age_hours,
+
+        include_decayed=
+            include_decayed,
+    )
+
+    return aggregate_theme_event_scores(
+        events=
+            events,
+
+        include_decayed=
+            include_decayed,
+    )
+
+
+def build_event_score_snapshot(
+    max_age_hours: int = 168,
+    include_decayed: bool = True,
+    persist: bool = False,
+    refresh_news: bool = True,
+    force_news_refresh: bool = False,
+) -> Dict[str, Any]:
+    """
+    构建事件评分快照。
+
+    默认 refresh_news=True：
+    - /api/events/scores 会直接读取 Alpaca News。
+    - 内置 15 分钟刷新保护。
+    - 失败不影响主站，只在 snapshot 中返回 news_refresh 状态。
+    """
+
+    news_refresh_result = {
+        "ok":
+            True,
+
+        "skipped":
+            True,
+
+        "message":
+            "未请求刷新 Alpaca News",
+    }
+
+    if refresh_news:
+        news_refresh_result = refresh_events_from_alpaca_news(
+            force=
+                force_news_refresh,
+        )
+
+    refreshed = refresh_event_scores()
+
+    active_events = [
+        item
+        for item in refreshed
+        if item.get(
+            "status"
+        ) == STATUS_ACTIVE
+    ]
+
+    decayed_events = [
+        item
+        for item in refreshed
+        if item.get(
+            "status"
+        ) == STATUS_DECAYED
+    ]
+
+    archived_events = [
+        item
+        for item in refreshed
+        if item.get(
+            "status"
+        ) == STATUS_ARCHIVED
+    ]
+
+    scoring_events = filter_events_by_max_age_hours(
+        events=
+            refreshed,
+
+        max_age_hours=
+            max_age_hours,
+
+        include_decayed=
+            include_decayed,
+    )
+
+    event_scores = aggregate_theme_event_scores(
+        events=
+            scoring_events,
+
+        include_decayed=
+            include_decayed,
+    )
+
+    snapshot = {
+        "ok":
+            True,
+
+        "module":
+            "event_scoring_engine",
+
+        "module_version":
+            MODULE_VERSION,
+
+        "research_mode":
+            RESEARCH_MODE,
+
+        "generated_at":
+            utc_iso(),
+
+        "news_refresh":
+            news_refresh_result,
+
+        "status":
+            get_event_engine_status(),
+
+        "summary": {
+            "total_event_count":
+                len(
+                    refreshed
+                ),
+
+            "active_event_count":
+                len(
+                    active_events
+                ),
+
+            "decayed_event_count":
+                len(
+                    decayed_events
+                ),
+
+            "archived_event_count":
+                len(
+                    archived_events
+                ),
+
+            "scoring_event_count":
+                len(
+                    scoring_events
+                ),
+
+            "theme_event_score_count":
+                len(
+                    event_scores
+                ),
+
+            "max_age_hours":
+                max_age_hours,
+
+            "include_decayed":
+                include_decayed,
+
+            "refresh_news":
+                refresh_news,
+        },
+
+        "event_scores":
+            event_scores,
+
+        "active_events":
+            sorted(
+                active_events,
+                key=lambda item: abs(
+                    safe_float(
+                        item.get(
+                            "current_score"
+                        ),
+                        0.0,
+                    )
+                ),
+                reverse=
+                    True,
+            )[:50],
+
+        "decayed_events":
+            sorted(
+                decayed_events,
+                key=lambda item: abs(
+                    safe_float(
+                        item.get(
+                            "current_score"
+                        ),
+                        0.0,
+                    )
+                ),
+                reverse=
+                    True,
+            )[:50],
+
+        "archived_events":
+            sorted(
+                archived_events,
+                key=lambda item: str(
+                    item.get(
+                        "published_at",
+                        "",
+                    )
+                ),
+                reverse=
+                    True,
+            )[:50],
+
+        "methodology": {
+            "formula":
+                "当前事件分 = 初始事件分 × 0.5^(经过天数 / 半衰期天数)",
+
+            "initial_score":
+                "初始事件分 = 方向 × 强度 × 可信度 × (1 - 已反映折扣)",
+
+            "news_pipeline":
+                "Alpaca News → 标准化新闻 → 事件类型 / 方向 / 强度 / 主题映射 → 半衰期衰减 → 主题事件分",
+
+            "lifecycle":
+                "active 参与主要评分；decayed 可弱参与或解释；archived 只保留复盘，不进入评分。",
+
+            "max_age_rule":
+                "超过 max_age_hours 的事件不进入当前主题热力图评分。",
+        },
+    }
+
+    if persist:
+        write_json(
+            LATEST_SNAPSHOT_FILE,
+            snapshot,
+        )
+
+        save_events(
+            refreshed
+        )
+
+    return snapshot
+
+
+def main() -> None:
+    """
+    独立运行测试：
+    1. 尝试读取 Alpaca News。
+    2. 转成事件分。
+    3. 输出主题事件分摘要。
+    """
+
+    print("事件评分引擎版本：", MODULE_VERSION)
+    print("Alpaca News ingestor:", "可用" if ALPACA_NEWS_INGESTOR_AVAILABLE else "不可用")
+
+    if ALPACA_NEWS_INGESTOR_IMPORT_ERROR:
+        print("Alpaca News ingestor import error:", ALPACA_NEWS_INGESTOR_IMPORT_ERROR)
+
+    print()
+
+    refresh_result = refresh_events_from_alpaca_news(
+        force=
+            True,
+    )
+
+    print("Alpaca News 刷新结果：")
+    print(
+        json.dumps(
+            refresh_result,
+            ensure_ascii=
+                False,
+            indent=
+                2,
+        )
+    )
+
+    print()
+
+    snapshot = build_event_score_snapshot(
+        max_age_hours=
+            168,
+
+        include_decayed=
+            True,
+
+        persist=
+            False,
+
+        refresh_news=
+            False,
+    )
+
+    print("事件评分摘要：")
+    print(
+        json.dumps(
+            snapshot.get(
+                "summary",
+                {},
+            ),
+            ensure_ascii=
+                False,
+            indent=
+                2,
+        )
+    )
+
+    print()
+
+    print("Top 主题事件分：")
+    print(
+        json.dumps(
+            snapshot.get(
+                "event_scores",
+                [],
+            )[:10],
+            ensure_ascii=
+                False,
+            indent=
+                2,
+        )
+    )
+
+
 
 # ============================================================
 # main.py 兼容接口
@@ -1131,3 +2270,71 @@ def add_manual_event_from_payload(
         persist=
             persist,
     )
+
+# ============================================================
+# 最终独立运行入口
+#
+# 放在文件最末尾，确保上方所有兼容函数与 Alpaca News 自动评分函数
+# 都已经定义完成后再执行。
+# ============================================================
+
+def main() -> None:
+    print("事件评分引擎版本：", MODULE_VERSION)
+    print(
+        "Alpaca News ingestor:",
+        "可用" if ALPACA_NEWS_INGESTOR_AVAILABLE else "不可用"
+    )
+
+    if ALPACA_NEWS_INGESTOR_IMPORT_ERROR:
+        print(
+            "Alpaca News ingestor import error:",
+            ALPACA_NEWS_INGESTOR_IMPORT_ERROR
+        )
+
+    print()
+
+    refresh_result = refresh_events_from_alpaca_news(
+        force=True
+    )
+
+    print("Alpaca News 刷新结果：")
+    print(
+        json.dumps(
+            refresh_result,
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+    print()
+
+    # 不再传 refresh_news 参数，避免旧兼容层签名冲突。
+    snapshot = build_event_score_snapshot(
+        max_age_hours=168,
+        include_decayed=True,
+        persist=False,
+    )
+
+    print("事件评分摘要：")
+    print(
+        json.dumps(
+            snapshot.get("summary", {}),
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+    print()
+
+    print("Top 主题事件分：")
+    print(
+        json.dumps(
+            snapshot.get("event_scores", [])[:10],
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()
