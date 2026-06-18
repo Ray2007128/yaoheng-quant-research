@@ -3277,6 +3277,19 @@ scheduler.add_job(
         True
 )
 
+scheduler.add_job(
+    run_event_score_refresh,
+    "interval",
+    id=
+        "event_score_refresh_job",
+    seconds=
+        EVENT_SCORING_REFRESH_INTERVAL_SECONDS,
+    max_instances=
+        1,
+    coalesce=
+        True
+)
+
 
 # ============================================================
 # 自动补漏展示
