@@ -31,7 +31,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import theme_universe
 
 
-MODULE_VERSION = "1.1.0"
+MODULE_VERSION = "1.2.0"
 RESEARCH_MODE = "simulation_only"
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -192,6 +192,18 @@ def heat_level_from_score(score: float) -> int:
         return 1
 
     return 0
+
+
+def unique_event_id(event: Dict[str, Any], fallback_index: int) -> str:
+    value = (
+        event.get("event_id")
+        or event.get("id")
+        or event.get("title")
+        or event.get("event_title")
+        or f"event_{fallback_index}"
+    )
+
+    return str(value)
 
 
 # ============================================================
@@ -443,17 +455,12 @@ def score_market_row(row: Dict[str, Any]) -> Dict[str, Any]:
 # 事件分标准化
 # ============================================================
 
-def normalize_event_score_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    if not isinstance(row, dict):
-        return None
-
-    major_theme_id = str(row.get("major_theme_id") or "").strip()
-    subtheme_id = str(row.get("subtheme_id") or "").strip()
-
-    score = safe_float(
+def normalize_top_event(row: Dict[str, Any], fallback_index: int = 0) -> Dict[str, Any]:
+    current_score = safe_float(
         first_present(
             row,
             [
+                "current_score",
                 "event_score",
                 "score",
                 "estimated_event_score",
@@ -462,13 +469,147 @@ def normalize_event_score_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         )
     )
 
+    return {
+        "event_id": unique_event_id(row, fallback_index),
+        "title": row.get("event_title") or row.get("title") or row.get("headline") or "--",
+        "source": row.get("source") or "--",
+        "published_at": row.get("published_at") or row.get("created_at") or "--",
+        "direction_label": row.get("direction_label") or row.get("direction") or row.get("estimated_direction") or "--",
+        "event_type_name": row.get("event_type_name") or row.get("event_type") or "--",
+        "current_score": round(current_score, 4),
+        "status": row.get("status") or "--",
+        "reason": row.get("reason") or row.get("summary") or "--",
+    }
+
+
+def normalize_event_score_row(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    if not isinstance(row, dict):
+        return None
+
+    major_theme_id = str(row.get("major_theme_id") or "").strip()
+    subtheme_id = str(row.get("subtheme_id") or "").strip()
+
     if not major_theme_id and not subtheme_id:
         return None
 
+    event_score = safe_float(
+        first_present(
+            row,
+            [
+                "event_score",
+                "event_score_total",
+                "current_score",
+                "score",
+                "estimated_event_score",
+            ],
+            0.0,
+        )
+    )
+
+    positive_event_score = safe_float(
+        first_present(
+            row,
+            [
+                "positive_event_score",
+                "positive_score",
+            ],
+            max(event_score, 0.0),
+        )
+    )
+
+    negative_event_score = safe_float(
+        first_present(
+            row,
+            [
+                "negative_event_score",
+                "negative_score",
+            ],
+            min(event_score, 0.0),
+        )
+    )
+
+    top_events_raw = row.get("top_events", [])
+
+    if not isinstance(top_events_raw, list):
+        top_events_raw = []
+
+    top_events = [
+        normalize_top_event(item, fallback_index=index)
+        for index, item in enumerate(top_events_raw)
+        if isinstance(item, dict)
+    ]
+
+    if not top_events:
+        top_events = [
+            normalize_top_event(row, fallback_index=0)
+        ]
+
+    event_count = safe_int(
+        first_present(
+            row,
+            [
+                "event_count",
+                "source_event_count",
+            ],
+            len(top_events),
+        ),
+        len(top_events),
+    )
+
+    active_event_count = safe_int(
+        row.get("active_event_count"),
+        0,
+    )
+
+    decayed_event_count = safe_int(
+        row.get("decayed_event_count"),
+        0,
+    )
+
+    if active_event_count + decayed_event_count == 0:
+        status = str(row.get("status") or "").lower()
+
+        if status == "decayed":
+            decayed_event_count = event_count
+        else:
+            active_event_count = event_count
+
+    positive_event_count = safe_int(
+        row.get("positive_event_count"),
+        0,
+    )
+
+    negative_event_count = safe_int(
+        row.get("negative_event_count"),
+        0,
+    )
+
+    if positive_event_count + negative_event_count == 0:
+        positive_event_count = sum(
+            safe_float(item.get("current_score")) > 0
+            for item in top_events
+        )
+
+        negative_event_count = sum(
+            safe_float(item.get("current_score")) < 0
+            for item in top_events
+        )
+
     return {
         "major_theme_id": major_theme_id,
+        "major_theme_name": row.get("major_theme_name") or row.get("major_display_name") or major_theme_id,
+        "major_display_name": row.get("major_display_name") or row.get("major_theme_name") or major_theme_id,
         "subtheme_id": subtheme_id,
-        "event_score": score,
+        "subtheme_name": row.get("subtheme_name") or subtheme_id,
+        "event_score": event_score,
+        "positive_event_score": positive_event_score,
+        "negative_event_score": negative_event_score,
+        "event_count": max(1, event_count),
+        "active_event_count": active_event_count,
+        "decayed_event_count": decayed_event_count,
+        "positive_event_count": positive_event_count,
+        "negative_event_count": negative_event_count,
+        "top_events": top_events,
         "direction": row.get("direction") or row.get("estimated_direction") or "--",
         "title": row.get("event_title") or row.get("title") or row.get("headline") or "--",
         "source": row.get("source") or "--",
@@ -499,20 +640,36 @@ def aggregate_event_scores(
 
     for key, rows in grouped.items():
         total = sum(safe_float(row["event_score"]) for row in rows)
-        positive_count = sum(safe_float(row["event_score"]) > 0 for row in rows)
-        negative_count = sum(safe_float(row["event_score"]) < 0 for row in rows)
+        positive_score = sum(safe_float(row["positive_event_score"]) for row in rows)
+        negative_score = sum(safe_float(row["negative_event_score"]) for row in rows)
+        event_count = sum(safe_int(row.get("event_count"), 1) for row in rows)
+        active_event_count = sum(safe_int(row.get("active_event_count")) for row in rows)
+        decayed_event_count = sum(safe_int(row.get("decayed_event_count")) for row in rows)
+        positive_event_count = sum(safe_int(row.get("positive_event_count")) for row in rows)
+        negative_event_count = sum(safe_int(row.get("negative_event_count")) for row in rows)
+
+        top_events = []
+
+        for row in rows:
+            top_events.extend(row.get("top_events", []))
+
+        top_events = sorted(
+            top_events,
+            key=lambda item: abs(safe_float(item.get("current_score"))),
+            reverse=True,
+        )[:10]
 
         output[key] = {
             "event_score_total": round(total, 4),
             "event_score_avg": round(total / max(1, len(rows)), 4),
-            "event_count": len(rows),
-            "positive_event_count": positive_count,
-            "negative_event_count": negative_count,
-            "top_events": sorted(
-                rows,
-                key=lambda item: abs(safe_float(item["event_score"])),
-                reverse=True,
-            )[:10],
+            "positive_event_score": round(positive_score, 4),
+            "negative_event_score": round(negative_score, 4),
+            "event_count": event_count,
+            "active_event_count": active_event_count,
+            "decayed_event_count": decayed_event_count,
+            "positive_event_count": positive_event_count,
+            "negative_event_count": negative_event_count,
+            "top_events": top_events,
         }
 
     return output
@@ -680,6 +837,7 @@ def build_subtheme_reason(
         reasons.append("板块扩散中性")
 
     leaders = leader.get("leaders", [])
+
     if leaders:
         leader_symbols = [
             item.get("symbol")
@@ -691,6 +849,7 @@ def build_subtheme_reason(
             reasons.append("龙头：" + " / ".join(leader_symbols))
 
     average_volume_ratio = safe_float(volume.get("average_volume_ratio"), 1.0)
+
     if average_volume_ratio >= 1.5:
         reasons.append("成交量有确认")
     elif average_volume_ratio < 0.8:
@@ -775,7 +934,11 @@ def score_subtheme(
         {
             "event_score_total": 0.0,
             "event_score_avg": 0.0,
+            "positive_event_score": 0.0,
+            "negative_event_score": 0.0,
             "event_count": 0,
+            "active_event_count": 0,
+            "decayed_event_count": 0,
             "positive_event_count": 0,
             "negative_event_count": 0,
             "top_events": [],
@@ -851,6 +1014,15 @@ def score_subtheme(
 
         "market_score": round(market_score, 4),
         "event_score_component": round(event_score_component, 4),
+        "event_score_total": round(safe_float(event_info.get("event_score_total")), 4),
+        "positive_event_score": round(safe_float(event_info.get("positive_event_score")), 4),
+        "negative_event_score": round(safe_float(event_info.get("negative_event_score")), 4),
+        "event_count": safe_int(event_info.get("event_count")),
+        "active_event_count": safe_int(event_info.get("active_event_count")),
+        "decayed_event_count": safe_int(event_info.get("decayed_event_count")),
+        "positive_event_count": safe_int(event_info.get("positive_event_count")),
+        "negative_event_count": safe_int(event_info.get("negative_event_count")),
+        "top_events": event_info.get("top_events", []),
         "event_info": event_info,
         "breadth": breadth,
         "leader": leader,
@@ -874,11 +1046,86 @@ def score_subtheme(
 # 大行业评分
 # ============================================================
 
+def build_major_event_summary(
+    subtheme_scores: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    event_score_total = sum(
+        safe_float(item.get("event_score_total"))
+        for item in subtheme_scores
+    )
+
+    positive_event_score = sum(
+        safe_float(item.get("positive_event_score"))
+        for item in subtheme_scores
+    )
+
+    negative_event_score = sum(
+        safe_float(item.get("negative_event_score"))
+        for item in subtheme_scores
+    )
+
+    event_count = sum(
+        safe_int(item.get("event_count"))
+        for item in subtheme_scores
+    )
+
+    active_event_count = sum(
+        safe_int(item.get("active_event_count"))
+        for item in subtheme_scores
+    )
+
+    decayed_event_count = sum(
+        safe_int(item.get("decayed_event_count"))
+        for item in subtheme_scores
+    )
+
+    positive_event_count = sum(
+        safe_int(item.get("positive_event_count"))
+        for item in subtheme_scores
+    )
+
+    negative_event_count = sum(
+        safe_int(item.get("negative_event_count"))
+        for item in subtheme_scores
+    )
+
+    top_events = []
+
+    for item in subtheme_scores:
+        top_events.extend(item.get("top_events", []))
+
+    top_events = sorted(
+        top_events,
+        key=lambda event: abs(safe_float(event.get("current_score"))),
+        reverse=True,
+    )[:10]
+
+    event_score_component = clamp(
+        event_score_total * 2.0,
+        -25.0,
+        25.0,
+    )
+
+    return {
+        "event_score_total": round(event_score_total, 4),
+        "event_score_component": round(event_score_component, 4),
+        "positive_event_score": round(positive_event_score, 4),
+        "negative_event_score": round(negative_event_score, 4),
+        "event_count": event_count,
+        "active_event_count": active_event_count,
+        "decayed_event_count": decayed_event_count,
+        "positive_event_count": positive_event_count,
+        "negative_event_count": negative_event_count,
+        "top_events": top_events,
+    }
+
+
 def build_major_reason(
     major_name: str,
     today_score: float,
     seven_day_score: float,
     subtheme_scores: List[Dict[str, Any]],
+    event_summary: Optional[Dict[str, Any]] = None,
 ) -> str:
     if not subtheme_scores:
         return f"{major_name} 当前没有足够行情数据。"
@@ -911,6 +1158,18 @@ def build_major_reason(
         reasons.append("大方向今日较7天均值降温")
     else:
         reasons.append("大方向今日与7天均值基本持平")
+
+    event_summary = event_summary or {}
+    event_count = safe_int(event_summary.get("event_count"))
+    event_score_total = safe_float(event_summary.get("event_score_total"))
+
+    if event_count > 0:
+        if event_score_total > 0:
+            reasons.append(f"事件面偏利好（{event_count}条）")
+        elif event_score_total < 0:
+            reasons.append(f"事件面偏利空（{event_count}条）")
+        else:
+            reasons.append(f"事件面中性（{event_count}条）")
 
     if hot:
         reasons.append(
@@ -974,15 +1233,11 @@ def score_major_theme(
             reverse=True,
         )[:8]
 
+    event_summary = build_major_event_summary(subtheme_scores)
     score_change = today_score - seven_day_score
     today_points = score_to_points(today_score)
     seven_day_points = score_to_points(seven_day_score)
     score_change_points = today_points - seven_day_points
-
-    event_score_total = sum(
-        safe_float(item.get("event_info", {}).get("event_score_total"))
-        for item in subtheme_scores
-    )
 
     matched_symbol_count = sum(
         safe_int(item.get("matched_symbol_count"))
@@ -1011,6 +1266,7 @@ def score_major_theme(
         today_score=today_score,
         seven_day_score=seven_day_score,
         subtheme_scores=subtheme_scores,
+        event_summary=event_summary,
     )
 
     return {
@@ -1032,7 +1288,17 @@ def score_major_theme(
         "score_change_points_text": signed_points_text(score_change_points),
         "score_change_label": score_change_label(score_change_points),
 
-        "event_score_total": round(event_score_total, 4),
+        "event_score_total": event_summary["event_score_total"],
+        "event_score_component": event_summary["event_score_component"],
+        "positive_event_score": event_summary["positive_event_score"],
+        "negative_event_score": event_summary["negative_event_score"],
+        "event_count": event_summary["event_count"],
+        "active_event_count": event_summary["active_event_count"],
+        "decayed_event_count": event_summary["decayed_event_count"],
+        "positive_event_count": event_summary["positive_event_count"],
+        "negative_event_count": event_summary["negative_event_count"],
+        "top_events": event_summary["top_events"],
+
         "matched_symbol_count": matched_symbol_count,
         "total_symbol_count": total_symbol_count,
         "coverage_ratio": round(matched_symbol_count / max(1, total_symbol_count), 4),
@@ -1063,6 +1329,10 @@ def score_major_theme(
                 "symbols": item.get("symbols", []),
                 "symbols_text": item.get("symbols_text", ""),
                 "matched_symbol_count": item.get("matched_symbol_count"),
+                "event_score_total": item.get("event_score_total"),
+                "event_score_component": item.get("event_score_component"),
+                "event_count": item.get("event_count"),
+                "top_events": item.get("top_events", [])[:3],
                 "top_symbols": [
                     symbol_row.get("symbol")
                     for symbol_row in item.get("top_symbols", [])[:5]
@@ -1139,13 +1409,33 @@ def build_theme_strength_snapshot(
         reverse=True,
     )
 
+    total_theme_event_score = sum(
+        safe_float(item.get("event_score_total"))
+        for item in major_theme_scores
+    )
+
+    total_event_count = sum(
+        safe_int(item.get("event_count"))
+        for item in major_theme_scores
+    )
+
+    event_linked_major_count = sum(
+        safe_int(item.get("event_count")) > 0
+        for item in major_theme_scores
+    )
+
+    event_linked_subtheme_count = sum(
+        safe_int(item.get("event_count")) > 0
+        for item in subtheme_scores
+    )
+
     snapshot = {
         "ok": True,
         "module": "theme_strength_engine",
         "module_version": MODULE_VERSION,
         "research_mode": RESEARCH_MODE,
         "generated_at": utc_iso(),
-        "score_schema": "major_today_7day_subtheme_reason_v1",
+        "score_schema": "major_today_7day_subtheme_reason_event_integrated_v2",
         "input": {
             "market_row_count": len(market_rows_list),
             "signal_row_count": len(signal_rows_list),
@@ -1155,6 +1445,10 @@ def build_theme_strength_snapshot(
         "summary": {
             "major_theme_count": len(major_theme_scores),
             "subtheme_count": len(subtheme_scores),
+            "event_score_total": round(total_theme_event_score, 4),
+            "event_count": total_event_count,
+            "event_linked_major_count": event_linked_major_count,
+            "event_linked_subtheme_count": event_linked_subtheme_count,
             "hot_major_themes": [
                 item["major_display_name"]
                 for item in major_theme_scores
@@ -1165,6 +1459,11 @@ def build_theme_strength_snapshot(
                 for item in subtheme_scores
                 if safe_float(item.get("today_score")) >= 70
             ][:15],
+            "event_driven_major_themes": [
+                item["major_display_name"]
+                for item in major_theme_scores
+                if safe_int(item.get("event_count")) > 0
+            ][:10],
             "top_major_theme": major_theme_scores[0] if major_theme_scores else None,
             "top_subtheme": subtheme_scores[0] if subtheme_scores else None,
         },
@@ -1174,6 +1473,7 @@ def build_theme_strength_snapshot(
             "major_view": "上方大方向蓝白热力图，每个方格显示今日分和7天分。",
             "subtheme_view": "点击大方向后，下方展示细分板块：今日分、7天分、变化、原因、股票。",
             "today_score_formula": "今日分 = 行情均分45% + 扩散度15% + 龙头强度15% + 成交量确认10% + 事件分10% + 风险调整5%",
+            "event_score_integration": "事件分来自 event_scoring_engine.py，按 major_theme_id + subtheme_id 汇总；事件分组件限制在 -25 到 +25，防止新闻噪音压过行情确认。",
             "seven_day_score_note": "当前7天分为估算版；接入东方财富资讯和7天事件库后替换为真实7天事件分。",
             "ui_note": "分数越高蓝色越深；分数低用灰白；风险高可用淡红边框提示。",
         },
@@ -1223,7 +1523,23 @@ def demo_event_scores() -> List[Dict[str, Any]]:
             "event_title": "铜价上涨，供应扰动加剧",
             "direction": "利好",
             "event_score": 8,
+            "positive_event_score": 8,
+            "negative_event_score": 0,
+            "event_count": 1,
             "reason": "铜价和供应扰动改善铜矿企业盈利预期",
+            "top_events": [
+                {
+                    "event_id": "demo_copper_1",
+                    "title": "铜价上涨，供应扰动加剧",
+                    "source": "demo",
+                    "published_at": utc_iso(),
+                    "direction_label": "利好",
+                    "event_type_name": "供应扰动",
+                    "current_score": 8,
+                    "status": "active",
+                    "reason": "铜价和供应扰动改善铜矿企业盈利预期",
+                }
+            ],
         },
         {
             "major_theme_id": "ai_technology",
@@ -1231,7 +1547,23 @@ def demo_event_scores() -> List[Dict[str, Any]]:
             "event_title": "云厂商提高数据中心资本开支",
             "direction": "利好",
             "event_score": 9,
+            "positive_event_score": 9,
+            "negative_event_score": 0,
+            "event_count": 1,
             "reason": "AI 数据中心建设直接利好电力和液冷基础设施",
+            "top_events": [
+                {
+                    "event_id": "demo_ai_1",
+                    "title": "云厂商提高数据中心资本开支",
+                    "source": "demo",
+                    "published_at": utc_iso(),
+                    "direction_label": "利好",
+                    "event_type_name": "Capex",
+                    "current_score": 9,
+                    "status": "active",
+                    "reason": "AI 数据中心建设直接利好电力和液冷基础设施",
+                }
+            ],
         },
     ]
 
@@ -1247,6 +1579,7 @@ def main() -> None:
     print(json.dumps(snapshot["summary"], ensure_ascii=False, indent=2))
     print()
     print("大方向 Top 5：")
+
     for item in snapshot["major_themes"][:5]:
         print(
             item["major_display_name"],
@@ -1255,11 +1588,16 @@ def main() -> None:
             "7天",
             item["seven_day_points_text"],
             item["score_change_label"],
+            "事件数",
+            item.get("event_count"),
+            "事件分",
+            item.get("event_score_total"),
             item["main_reason"],
         )
 
     print()
     print("细分板块 Top 10：")
+
     for item in snapshot["subthemes"][:10]:
         print(
             item["subtheme_name"],
@@ -1268,6 +1606,10 @@ def main() -> None:
             "7天",
             item["seven_day_points_text"],
             item["score_change_label"],
+            "事件数",
+            item.get("event_count"),
+            "事件分",
+            item.get("event_score_total"),
             item["symbols_text"],
             item["today_reason"],
         )
