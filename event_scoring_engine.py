@@ -2338,3 +2338,164 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+# ============================================================
+# 最终导出覆盖层
+#
+# 目的：
+# - 确保 FastAPI /api/events/scores 调用到支持 Alpaca News 自动刷新的最终版本。
+# - 防止上方旧兼容函数覆盖新版 build_event_score_snapshot。
+# - 不影响 main.py 启动；失败时降级返回空事件分。
+# ============================================================
+
+def get_active_theme_event_scores(
+    max_age_hours: int = 168,
+    include_decayed: bool = True,
+    refresh_news: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    给 /api/themes/strength 使用的稳定入口。
+
+    默认不主动刷新新闻，避免主题热力图高频轮询时反复请求 Alpaca。
+    """
+
+    if refresh_news:
+        try:
+            refresh_events_from_alpaca_news(
+                force=False,
+            )
+        except Exception:
+            pass
+
+    events = filter_events_by_max_age_hours(
+        max_age_hours=max_age_hours,
+        include_decayed=include_decayed,
+    )
+
+    return aggregate_theme_event_scores(
+        events=events,
+        include_decayed=include_decayed,
+    )
+
+
+def build_event_score_snapshot(
+    max_age_hours: int = 168,
+    include_decayed: bool = True,
+    persist: bool = False,
+    refresh_news: bool = True,
+    force_news_refresh: bool = False,
+) -> Dict[str, Any]:
+    """
+    给 /api/events/scores 使用的最终稳定入口。
+
+    默认 refresh_news=True：
+    - 首次打开 /api/events/scores 会触发 Alpaca News 读取；
+    - 有 15 分钟刷新间隔保护；
+    - 失败不会影响主站启动，只在 news_refresh 中返回错误。
+    """
+
+    news_refresh_result = {
+        "ok": True,
+        "skipped": True,
+        "message": "未请求刷新 Alpaca News",
+    }
+
+    if refresh_news:
+        try:
+            news_refresh_result = refresh_events_from_alpaca_news(
+                force=force_news_refresh,
+            )
+        except Exception as exc:
+            news_refresh_result = {
+                "ok": False,
+                "skipped": False,
+                "message": "Alpaca News 刷新失败，已降级使用本地事件缓存",
+                "detail": repr(exc),
+            }
+
+    refreshed = refresh_event_scores()
+
+    active_events = [
+        item
+        for item in refreshed
+        if item.get("status") == STATUS_ACTIVE
+    ]
+
+    decayed_events = [
+        item
+        for item in refreshed
+        if item.get("status") == STATUS_DECAYED
+    ]
+
+    archived_events = [
+        item
+        for item in refreshed
+        if item.get("status") == STATUS_ARCHIVED
+    ]
+
+    scoring_events = filter_events_by_max_age_hours(
+        events=refreshed,
+        max_age_hours=max_age_hours,
+        include_decayed=include_decayed,
+    )
+
+    event_scores = aggregate_theme_event_scores(
+        events=scoring_events,
+        include_decayed=include_decayed,
+    )
+
+    snapshot = {
+        "ok": True,
+        "module": "event_scoring_engine",
+        "module_version": MODULE_VERSION,
+        "research_mode": RESEARCH_MODE,
+        "generated_at": utc_iso(),
+        "news_refresh": news_refresh_result,
+        "status": get_event_engine_status(),
+        "summary": {
+            "total_event_count": len(refreshed),
+            "active_event_count": len(active_events),
+            "decayed_event_count": len(decayed_events),
+            "archived_event_count": len(archived_events),
+            "scoring_event_count": len(scoring_events),
+            "theme_event_score_count": len(event_scores),
+            "max_age_hours": max_age_hours,
+            "include_decayed": include_decayed,
+            "refresh_news": refresh_news,
+        },
+        "event_scores": event_scores,
+        "active_events": sorted(
+            active_events,
+            key=lambda item: abs(safe_float(item.get("current_score"), 0.0)),
+            reverse=True,
+        )[:50],
+        "decayed_events": sorted(
+            decayed_events,
+            key=lambda item: abs(safe_float(item.get("current_score"), 0.0)),
+            reverse=True,
+        )[:50],
+        "archived_events": sorted(
+            archived_events,
+            key=lambda item: str(item.get("published_at", "")),
+            reverse=True,
+        )[:50],
+        "methodology": {
+            "formula": "当前事件分 = 初始事件分 × 0.5^(经过天数 / 半衰期天数)",
+            "initial_score": "初始事件分 = 方向 × 强度 × 可信度 × (1 - 已反映折扣)",
+            "news_pipeline": "Alpaca News → 标准化新闻 → 事件类型 / 方向 / 强度 / 主题映射 → 半衰期衰减 → 主题事件分",
+            "lifecycle": "active 参与主要评分；decayed 可弱参与或解释；archived 只保留复盘，不进入评分。",
+            "max_age_rule": "超过 max_age_hours 的事件不进入当前主题热力图评分。",
+        },
+    }
+
+    if persist:
+        write_json(
+            LATEST_SNAPSHOT_FILE,
+            snapshot,
+        )
+
+        save_events(
+            refreshed,
+        )
+
+    return snapshot
