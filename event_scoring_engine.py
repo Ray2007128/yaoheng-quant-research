@@ -657,3 +657,477 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+# ============================================================
+# main.py 兼容接口
+#
+# 目的：
+# - 给 main.py 提供稳定函数名与稳定参数。
+# - 避免事件引擎内部函数签名调整时导致 Railway 启动失败。
+# - 不改变上方原有评分逻辑，只增加兼容入口。
+# ============================================================
+
+_LEGACY_ADD_MANUAL_EVENT = add_manual_event
+_LEGACY_BUILD_EVENT_SCORE_SNAPSHOT = build_event_score_snapshot
+_LEGACY_GET_ACTIVE_THEME_EVENT_SCORES = get_active_theme_event_scores
+
+
+def filter_events_by_max_age_hours(
+    events: Optional[List[Dict[str, Any]]] = None,
+    max_age_hours: int = 168,
+    include_decayed: bool = True,
+) -> List[Dict[str, Any]]:
+    """
+    按最大有效小时数过滤事件。
+
+    max_age_hours 默认 168 小时，即 7 天。
+    这保证旧资讯不会长期污染主题热力图。
+    """
+
+    clean_max_age_hours = max(
+        1,
+        int(
+            safe_float(
+                max_age_hours,
+                168,
+            )
+        ),
+    )
+
+    max_days = clean_max_age_hours / 24.0
+
+    refreshed = (
+        refresh_event_scores(
+            events
+        )
+        if events is not None
+        else get_active_events(
+            include_decayed=
+                include_decayed,
+            limit=
+                1000,
+        )
+    )
+
+    valid_statuses = set(
+        active_score_statuses(
+            include_decayed
+        )
+    )
+
+    filtered = []
+
+    for event in refreshed:
+        if not isinstance(
+            event,
+            dict,
+        ):
+            continue
+
+        if event.get(
+            "status"
+        ) not in valid_statuses:
+            continue
+
+        if safe_float(
+            event.get(
+                "age_days"
+            ),
+            0.0,
+        ) > max_days:
+            continue
+
+        if abs(
+            safe_float(
+                event.get(
+                    "current_score"
+                ),
+                0.0,
+            )
+        ) <= 0.05:
+            continue
+
+        filtered.append(
+            event
+        )
+
+    filtered.sort(
+        key=lambda item: abs(
+            safe_float(
+                item.get(
+                    "current_score"
+                ),
+                0.0,
+            )
+        ),
+        reverse=
+            True,
+    )
+
+    return filtered
+
+
+def get_active_theme_event_scores(
+    max_age_hours: int = 168,
+    include_decayed: bool = True,
+) -> List[Dict[str, Any]]:
+    """
+    main.py 稳定调用入口。
+
+    返回可直接传给 theme_strength_engine.build_theme_strength_snapshot()
+    的 event_scores 列表。
+    """
+
+    events = filter_events_by_max_age_hours(
+        max_age_hours=
+            max_age_hours,
+        include_decayed=
+            include_decayed,
+    )
+
+    return aggregate_theme_event_scores(
+        events=
+            events,
+        include_decayed=
+            include_decayed,
+    )
+
+
+def build_event_score_snapshot(
+    max_age_hours: int = 168,
+    include_decayed: bool = True,
+    persist: bool = False,
+) -> Dict[str, Any]:
+    """
+    main.py 稳定调用入口。
+
+    输出：
+    - active_events
+    - decayed_events
+    - archived_events
+    - event_scores
+    - summary
+    """
+
+    refreshed = refresh_event_scores()
+
+    active_events = [
+        item
+        for item in refreshed
+        if item.get(
+            "status"
+        ) == STATUS_ACTIVE
+    ]
+
+    decayed_events = [
+        item
+        for item in refreshed
+        if item.get(
+            "status"
+        ) == STATUS_DECAYED
+    ]
+
+    archived_events = [
+        item
+        for item in refreshed
+        if item.get(
+            "status"
+        ) == STATUS_ARCHIVED
+    ]
+
+    scoring_events = filter_events_by_max_age_hours(
+        events=
+            refreshed,
+        max_age_hours=
+            max_age_hours,
+        include_decayed=
+            include_decayed,
+    )
+
+    event_scores = aggregate_theme_event_scores(
+        events=
+            scoring_events,
+        include_decayed=
+            include_decayed,
+    )
+
+    snapshot = {
+        "ok":
+            True,
+
+        "module":
+            "event_scoring_engine",
+
+        "module_version":
+            MODULE_VERSION,
+
+        "research_mode":
+            RESEARCH_MODE,
+
+        "generated_at":
+            utc_iso(),
+
+        "summary": {
+            "total_event_count":
+                len(
+                    refreshed
+                ),
+
+            "active_event_count":
+                len(
+                    active_events
+                ),
+
+            "decayed_event_count":
+                len(
+                    decayed_events
+                ),
+
+            "archived_event_count":
+                len(
+                    archived_events
+                ),
+
+            "scoring_event_count":
+                len(
+                    scoring_events
+                ),
+
+            "theme_event_score_count":
+                len(
+                    event_scores
+                ),
+
+            "max_age_hours":
+                max_age_hours,
+
+            "include_decayed":
+                include_decayed,
+        },
+
+        "event_scores":
+            event_scores,
+
+        "active_events":
+            sorted(
+                active_events,
+                key=lambda item: abs(
+                    safe_float(
+                        item.get(
+                            "current_score"
+                        ),
+                        0.0,
+                    )
+                ),
+                reverse=
+                    True,
+            )[:50],
+
+        "decayed_events":
+            sorted(
+                decayed_events,
+                key=lambda item: abs(
+                    safe_float(
+                        item.get(
+                            "current_score"
+                        ),
+                        0.0,
+                    )
+                ),
+                reverse=
+                    True,
+            )[:50],
+
+        "archived_events":
+            sorted(
+                archived_events,
+                key=lambda item: str(
+                    item.get(
+                        "published_at",
+                        "",
+                    )
+                ),
+                reverse=
+                    True,
+            )[:50],
+
+        "methodology": {
+            "formula":
+                "当前事件分 = 初始事件分 × 0.5^(经过天数 / 半衰期天数)",
+
+            "initial_score":
+                "初始事件分 = 方向 × 强度 × 可信度 × (1 - 已反映折扣)",
+
+            "lifecycle":
+                "active 参与主要评分；decayed 可弱参与或解释；archived 只保留复盘，不进入评分。",
+
+            "max_age_rule":
+                "超过 max_age_hours 的事件不进入当前主题热力图评分。",
+        },
+    }
+
+    if persist:
+        write_json(
+            LATEST_SNAPSHOT_FILE,
+            snapshot,
+        )
+
+        save_events(
+            refreshed
+        )
+
+    return snapshot
+
+
+def score_manual_event(
+    event: Optional[Dict[str, Any]] = None,
+    persist: bool = True,
+    **kwargs: Any,
+) -> Dict[str, Any]:
+    """
+    main.py 稳定调用入口。
+
+    支持：
+    score_manual_event(event={...}, persist=True)
+
+    也支持：
+    score_manual_event(title="...", summary="...", symbols=[...])
+    """
+
+    payload = dict(
+        event
+        or
+        {}
+    )
+
+    payload.update(
+        kwargs
+    )
+
+    title = (
+        payload.get(
+            "title"
+        )
+        or
+        payload.get(
+            "headline"
+        )
+        or
+        ""
+    )
+
+    summary = (
+        payload.get(
+            "summary"
+        )
+        or
+        payload.get(
+            "content"
+        )
+        or
+        payload.get(
+            "body"
+        )
+        or
+        ""
+    )
+
+    source = (
+        payload.get(
+            "source"
+        )
+        or
+        "manual"
+    )
+
+    symbols = (
+        payload.get(
+            "symbols"
+        )
+        or
+        []
+    )
+
+    published_at = (
+        payload.get(
+            "published_at"
+        )
+        or
+        payload.get(
+            "created_at"
+        )
+        or
+        utc_iso()
+    )
+
+    url = (
+        payload.get(
+            "url"
+        )
+        or
+        ""
+    )
+
+    market_context = (
+        payload.get(
+            "market_context"
+        )
+        or
+        {}
+    )
+
+    scored_event = build_event_score(
+        title=
+            title,
+        summary=
+            summary,
+        source=
+            source,
+        published_at=
+            published_at,
+        symbols=
+            symbols,
+        url=
+            url,
+        market_context=
+            market_context,
+        raw=
+            payload,
+    )
+
+    if not scored_event.get(
+        "ok"
+    ):
+        return scored_event
+
+    if persist:
+        return upsert_event(
+            scored_event
+        )
+
+    return {
+        "ok":
+            True,
+
+        "message":
+            "手动事件评分完成，未写入磁盘",
+
+        "event":
+            scored_event,
+    }
+
+
+def add_manual_event_from_payload(
+    payload: Dict[str, Any],
+    persist: bool = True,
+) -> Dict[str, Any]:
+    """
+    给未来 API 预留的清晰入口。
+    """
+
+    return score_manual_event(
+        event=
+            payload,
+        persist=
+            persist,
+    )

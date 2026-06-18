@@ -27,6 +27,7 @@ from alpha_mutator import AlphaMutator
 import history_backfill
 import historical_research
 import decision_engine
+import event_scoring_engine
 import market_data
 import market_signal
 import realtime_decision_overlay
@@ -629,6 +630,32 @@ class RealtimeControlRequest(
     client_id: str = ""
 
     token: str = ""
+
+
+class EventManualRequest(
+    BaseModel
+):
+    title: str = ""
+
+    summary: str = ""
+
+    content: str = ""
+
+    source: str = "manual"
+
+    url: str = ""
+
+    published_at: str = ""
+
+    symbols: list[str] = []
+
+    major_theme_id: str = ""
+
+    subtheme_id: str = ""
+
+    force_direction: str = ""
+
+    force_intensity: float | None = None
 
 
 # ============================================================
@@ -3536,6 +3563,28 @@ def themes_strength(
             .get_signal_snapshot()
         )
 
+        try:
+            event_scores = (
+                event_scoring_engine
+                .get_active_theme_event_scores(
+                    max_age_hours=
+                        168,
+
+                    include_decayed=
+                        True
+                )
+            )
+
+        except Exception as event_exc:
+            print(
+                ">>> 事件评分读取失败，已降级为空事件分：",
+                repr(
+                    event_exc
+                )
+            )
+
+            event_scores = []
+
         snapshot = (
             theme_strength_engine
             .build_theme_strength_snapshot(
@@ -3546,7 +3595,7 @@ def themes_strength(
                     signal_rows,
 
                 event_scores=
-                    [],
+                    event_scores,
 
                 persist=
                     persist
@@ -3554,10 +3603,16 @@ def themes_strength(
         )
 
         snapshot[
+            "event_score_count"
+        ] = len(
+            event_scores
+        )
+
+        snapshot[
             "message"
         ] = (
-            "主题强度评分读取成功。当前版本只使用行情与市场信号；"
-            "事件评分引擎已临时回滚，避免影响主站启动。"
+            "主题强度评分读取成功。当前版本已接入事件评分；"
+            "若 event_score_count 为 0，说明资讯事件分尚未生成或已衰减失效。"
         )
 
         return JSONResponse(
@@ -3692,6 +3747,191 @@ def themes_symbol_lookup(
 
             "themes":
                 []
+        })
+
+
+# ============================================================
+# API：资讯事件评分
+#
+# 目的：
+# - 把新闻 / 事件转换为可衰减、可解释、可聚合的主题事件分。
+# - 当前仅用于研究模拟，不构成任何真实交易建议。
+# ============================================================
+
+@app.get(
+    "/api/events/scores"
+)
+def events_scores(
+    max_age_hours: int = 168,
+    persist: bool = False
+):
+    clean_max_age_hours = max(
+        1,
+
+        min(
+            safe_int(
+                max_age_hours,
+                168
+            ),
+
+            720
+        )
+    )
+
+    try:
+        return JSONResponse(
+            event_scoring_engine
+            .build_event_score_snapshot(
+                max_age_hours=
+                    clean_max_age_hours,
+
+                include_decayed=
+                    True,
+
+                persist=
+                    persist
+            )
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "事件评分读取失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "summary":
+                {},
+
+            "event_scores":
+                [],
+
+            "active_events":
+                [],
+
+            "decayed_events":
+                []
+        })
+
+
+@app.get(
+    "/api/events/latest"
+)
+def events_latest():
+    try:
+        return JSONResponse(
+            event_scoring_engine
+            .build_event_score_snapshot(
+                max_age_hours=
+                    168,
+
+                include_decayed=
+                    True,
+
+                persist=
+                    False
+            )
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "最新事件评分读取失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "summary":
+                {},
+
+            "event_scores":
+                []
+        })
+
+
+@app.post(
+    "/api/events/manual"
+)
+def events_manual(
+    payload: EventManualRequest,
+    request: Request,
+    persist: bool = True
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    try:
+        if hasattr(
+            payload,
+            "model_dump"
+        ):
+            event_payload = (
+                payload
+                .model_dump()
+            )
+
+        else:
+            event_payload = (
+                payload
+                .dict()
+            )
+
+        if (
+            not event_payload.get(
+                "summary"
+            )
+            and
+            event_payload.get(
+                "content"
+            )
+        ):
+            event_payload[
+                "summary"
+            ] = event_payload.get(
+                "content",
+                ""
+            )
+
+        return JSONResponse(
+            event_scoring_engine
+            .score_manual_event(
+                event=
+                    event_payload,
+
+                persist=
+                    persist
+            )
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "手动事件评分失败",
+
+            "detail":
+                repr(
+                    exc
+                )
         })
 
 
@@ -3842,9 +4082,38 @@ def system_status():
             "theme_coverage_audit_version":
                 theme_coverage_audit.MODULE_VERSION,
 
+            "event_scoring_engine_version":
+                getattr(
+                    event_scoring_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
 
             "message":
                 "行业主题分层、主题强度评分与主题覆盖审计模块已接入；完整数据请调用 /api/themes/universe、/api/themes/strength 和 /api/themes/coverage-audit"
+        },
+
+        "event_scoring_engine": {
+            "enabled":
+                True,
+
+            "module_version":
+                getattr(
+                    event_scoring_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "research_mode":
+                getattr(
+                    event_scoring_engine,
+                    "RESEARCH_MODE",
+                    "simulation_only"
+                ),
+
+            "message":
+                "事件评分引擎已接入；完整事件分请调用 /api/events/scores"
         },
 
 
