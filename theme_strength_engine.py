@@ -31,7 +31,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import theme_universe
 
 
-MODULE_VERSION = "1.2.0"
+MODULE_VERSION = "1.3.0"
 RESEARCH_MODE = "simulation_only"
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -883,6 +883,162 @@ def compact_symbol_list(symbols: List[str], max_count: int = 8) -> str:
     return " / ".join(clean[:max_count]) + f" 等 {len(clean)} 只"
 
 
+
+def subtheme_observed(
+    subtheme_score: Dict[str, Any],
+) -> bool:
+    """
+    判断细分板块是否拥有足够信息参与大方向总分。
+
+    逻辑：
+    1. 有行情覆盖：参与。
+    2. 有有效事件分：参与。
+    3. 两者都没有：保留展示，但不参与大方向加权，避免把主线分数稀释。
+    """
+    matched_symbol_count = safe_int(
+        subtheme_score.get("matched_symbol_count")
+    )
+
+    event_count = safe_int(
+        subtheme_score.get("event_count")
+    )
+
+    event_score_total = abs(
+        safe_float(
+            subtheme_score.get("event_score_total")
+        )
+    )
+
+    return (
+        matched_symbol_count > 0
+        or
+        event_count > 0
+        or
+        event_score_total > 0
+    )
+
+
+def subtheme_major_weight(
+    subtheme_score: Dict[str, Any],
+) -> float:
+    """
+    计算细分板块参与大方向总分的权重。
+
+    权重来源：
+    - 覆盖率：有行情覆盖才有基础权重。
+    - 匹配股票数量：多个股票共同确认，比单一股票更可靠。
+    - 事件分：有新闻事件确认的方向应提高权重。
+    - 热度：强势细分板块在识别市场主线时更重要。
+    """
+    if not subtheme_observed(subtheme_score):
+        return 0.0
+
+    coverage_ratio = safe_float(
+        subtheme_score.get("coverage_ratio")
+    )
+
+    matched_symbol_count = safe_int(
+        subtheme_score.get("matched_symbol_count")
+    )
+
+    event_count = safe_int(
+        subtheme_score.get("event_count")
+    )
+
+    event_score_total = abs(
+        safe_float(
+            subtheme_score.get("event_score_total")
+        )
+    )
+
+    today_score = safe_float(
+        subtheme_score.get("today_score"),
+        50.0
+    )
+
+    coverage_weight = clamp(
+        coverage_ratio,
+        0.20,
+        1.00
+    )
+
+    symbol_weight = 1.0 + min(
+        1.20,
+        math.log1p(
+            max(
+                0,
+                matched_symbol_count
+            )
+        )
+        / 2.5
+    )
+
+    event_weight = 1.0 + min(
+        1.00,
+        event_count * 0.18 + event_score_total / 15.0
+    )
+
+    heat_weight = 1.0 + clamp(
+        (
+            today_score
+            -
+            50.0
+        )
+        /
+        100.0,
+        -0.20,
+        0.50
+    )
+
+    return round(
+        max(
+            0.0,
+            coverage_weight
+            *
+            symbol_weight
+            *
+            event_weight
+            *
+            heat_weight
+        ),
+        6
+    )
+
+
+def weighted_average_score(
+    rows: List[Dict[str, Any]],
+    score_key: str,
+    weight_key: str = "major_weight",
+    default: float = 50.0,
+) -> float:
+    weighted_total = 0.0
+    weight_sum = 0.0
+
+    for row in rows:
+        weight = safe_float(
+            row.get(weight_key)
+        )
+
+        if weight <= 0:
+            continue
+
+        weighted_total += (
+            safe_float(
+                row.get(score_key),
+                default
+            )
+            *
+            weight
+        )
+
+        weight_sum += weight
+
+    if weight_sum <= 0:
+        return default
+
+    return weighted_total / weight_sum
+
+
 # ============================================================
 # 细分主题评分
 # ============================================================
@@ -934,19 +1090,39 @@ def score_subtheme(
         {
             "event_score_total": 0.0,
             "event_score_avg": 0.0,
-            "positive_event_score": 0.0,
-            "negative_event_score": 0.0,
             "event_count": 0,
-            "active_event_count": 0,
-            "decayed_event_count": 0,
             "positive_event_count": 0,
             "negative_event_count": 0,
             "top_events": [],
         },
     )
 
+    event_score_total = safe_float(
+        event_info.get("event_score_total")
+    )
+
+    event_count = safe_int(
+        event_info.get("event_count")
+    )
+
+    active_event_count = safe_int(
+        event_info.get("active_event_count")
+    )
+
+    decayed_event_count = safe_int(
+        event_info.get("decayed_event_count")
+    )
+
+    positive_event_score = safe_float(
+        event_info.get("positive_event_score")
+    )
+
+    negative_event_score = safe_float(
+        event_info.get("negative_event_score")
+    )
+
     event_score_component = clamp(
-        safe_float(event_info.get("event_score_total")) * 2.0,
+        event_score_total * 2.0,
         -25.0,
         25.0,
     )
@@ -987,7 +1163,7 @@ def score_subtheme(
         event_info=event_info,
     )
 
-    return {
+    result = {
         "major_theme_id": major_theme_id,
         "subtheme_id": subtheme_id,
         "subtheme_name": subtheme.get("name"),
@@ -1013,13 +1189,13 @@ def score_subtheme(
         "score_change_label": score_change_label(score_change_points),
 
         "market_score": round(market_score, 4),
+        "event_score_total": round(event_score_total, 4),
         "event_score_component": round(event_score_component, 4),
-        "event_score_total": round(safe_float(event_info.get("event_score_total")), 4),
-        "positive_event_score": round(safe_float(event_info.get("positive_event_score")), 4),
-        "negative_event_score": round(safe_float(event_info.get("negative_event_score")), 4),
-        "event_count": safe_int(event_info.get("event_count")),
-        "active_event_count": safe_int(event_info.get("active_event_count")),
-        "decayed_event_count": safe_int(event_info.get("decayed_event_count")),
+        "event_count": event_count,
+        "active_event_count": active_event_count,
+        "decayed_event_count": decayed_event_count,
+        "positive_event_score": round(positive_event_score, 4),
+        "negative_event_score": round(negative_event_score, 4),
         "positive_event_count": safe_int(event_info.get("positive_event_count")),
         "negative_event_count": safe_int(event_info.get("negative_event_count")),
         "top_events": event_info.get("top_events", []),
@@ -1037,9 +1213,25 @@ def score_subtheme(
         "score_explanation": {
             "formula": "今日分 = 行情均分45% + 扩散度15% + 龙头强度15% + 成交量确认10% + 事件分10% + 风险调整5%",
             "seven_day_formula": "7天分当前为估算：今日行情55% + 事件分20% + 扩散度15% + 成交量10%；后续接入真实7天资讯事件分。",
+            "major_weight_note": "有行情或事件的细分板块参与大方向总分；完全无数据的细分板块保留展示但不稀释大方向分数。",
             "storage_note": "这里保存的是主题评分摘要，不替代原始行情数据。",
         },
     }
+
+    result["observed"] = subtheme_observed(result)
+    result["major_weight"] = subtheme_major_weight(result)
+
+    if not result["observed"]:
+        result["data_quality"] = "unobserved"
+        result["data_quality_message"] = "当前细分板块暂无行情覆盖和有效事件分，暂不参与大方向加权。"
+    elif result["coverage_ratio"] < 0.20:
+        result["data_quality"] = "low_coverage"
+        result["data_quality_message"] = "当前细分板块覆盖率偏低，已参与评分但置信度较低。"
+    else:
+        result["data_quality"] = "normal"
+        result["data_quality_message"] = "当前细分板块已有行情或事件确认。"
+
+    return result
 
 
 # ============================================================
@@ -1206,38 +1398,145 @@ def score_major_theme(
     major_theme: Dict[str, Any],
     subtheme_scores: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
+    observed_subthemes = [
+        item
+        for item in subtheme_scores
+        if subtheme_observed(item)
+    ]
+
+    for item in subtheme_scores:
+        item["observed"] = subtheme_observed(item)
+        item["major_weight"] = subtheme_major_weight(item)
+
     if not subtheme_scores:
         today_score = 0.0
         seven_day_score = 0.0
         top_subthemes = []
-    else:
-        weighted_today_total = 0.0
-        weighted_seven_day_total = 0.0
-        weight_sum = 0.0
-
-        for item in subtheme_scores:
-            coverage = safe_float(item.get("coverage_ratio"))
-            matched_count = safe_int(item.get("matched_symbol_count"))
-            weight = max(0.25, coverage) * max(1, matched_count)
-
-            weighted_today_total += safe_float(item.get("today_score")) * weight
-            weighted_seven_day_total += safe_float(item.get("seven_day_score")) * weight
-            weight_sum += weight
-
-        today_score = weighted_today_total / max(1.0, weight_sum)
-        seven_day_score = weighted_seven_day_total / max(1.0, weight_sum)
-
+        observed_top_subthemes = []
+    elif not observed_subthemes:
+        today_score = 50.0
+        seven_day_score = 50.0
         top_subthemes = sorted(
             subtheme_scores,
             key=lambda item: safe_float(item.get("today_score")),
             reverse=True,
         )[:8]
+        observed_top_subthemes = []
+    else:
+        observed_ranked = sorted(
+            observed_subthemes,
+            key=lambda item: (
+                safe_float(item.get("today_score")),
+                safe_float(item.get("major_weight")),
+            ),
+            reverse=True,
+        )
 
-    event_summary = build_major_event_summary(subtheme_scores)
+        observed_top_subthemes = observed_ranked[:3]
+
+        broad_today_score = weighted_average_score(
+            observed_subthemes,
+            "today_score",
+            default=50.0,
+        )
+
+        broad_seven_day_score = weighted_average_score(
+            observed_subthemes,
+            "seven_day_score",
+            default=50.0,
+        )
+
+        core_today_score = weighted_average_score(
+            observed_top_subthemes,
+            "today_score",
+            default=broad_today_score,
+        )
+
+        core_seven_day_score = weighted_average_score(
+            observed_top_subthemes,
+            "seven_day_score",
+            default=broad_seven_day_score,
+        )
+
+        event_score_total = sum(
+            safe_float(item.get("event_score_total"))
+            for item in observed_subthemes
+        )
+
+        event_base_score = 50.0 + clamp(
+            event_score_total * 1.5,
+            -25.0,
+            25.0,
+        )
+
+        today_score = (
+            core_today_score * 0.60
+            + broad_today_score * 0.30
+            + event_base_score * 0.10
+        )
+
+        seven_day_score = (
+            core_seven_day_score * 0.65
+            + broad_seven_day_score * 0.30
+            + event_base_score * 0.05
+        )
+
+        today_score = clamp(
+            today_score,
+            0.0,
+            100.0,
+        )
+
+        seven_day_score = clamp(
+            seven_day_score,
+            0.0,
+            100.0,
+        )
+
+        top_subthemes = sorted(
+            subtheme_scores,
+            key=lambda item: (
+                1 if subtheme_observed(item) else 0,
+                safe_float(item.get("today_score")),
+                safe_float(item.get("major_weight")),
+            ),
+            reverse=True,
+        )[:8]
+
     score_change = today_score - seven_day_score
     today_points = score_to_points(today_score)
     seven_day_points = score_to_points(seven_day_score)
     score_change_points = today_points - seven_day_points
+
+    event_score_total = sum(
+        safe_float(item.get("event_score_total"))
+        for item in subtheme_scores
+    )
+
+    positive_event_score = sum(
+        safe_float(item.get("positive_event_score"))
+        for item in subtheme_scores
+    )
+
+    negative_event_score = sum(
+        safe_float(item.get("negative_event_score"))
+        for item in subtheme_scores
+    )
+
+    event_count = sum(
+        safe_int(item.get("event_count"))
+        for item in subtheme_scores
+    )
+
+    active_event_count = sum(
+        safe_int(item.get("active_event_count"))
+        for item in subtheme_scores
+    )
+
+    decayed_event_count = sum(
+        safe_int(item.get("decayed_event_count"))
+        for item in subtheme_scores
+    )
 
     matched_symbol_count = sum(
         safe_int(item.get("matched_symbol_count"))
@@ -1249,25 +1548,42 @@ def score_major_theme(
         for item in subtheme_scores
     )
 
+    observed_subtheme_count = len(
+        observed_subthemes
+    )
+
+    unobserved_subtheme_count = max(
+        0,
+        len(subtheme_scores)
+        -
+        observed_subtheme_count
+    )
+
     positive_subtheme_count = sum(
         safe_float(item.get("today_score")) >= 60.0
-        for item in subtheme_scores
+        for item in observed_subthemes
     )
 
     hot_subtheme_count = sum(
         safe_float(item.get("today_score")) >= 70.0
-        for item in subtheme_scores
+        for item in observed_subthemes
     )
 
     heatmap = theme_universe.heatmap_bucket(today_score)
     major_name = major_theme.get("name")
+
     main_reason = build_major_reason(
         major_name=str(major_name or major_theme_id),
         today_score=today_score,
         seven_day_score=seven_day_score,
-        subtheme_scores=subtheme_scores,
-        event_summary=event_summary,
+        subtheme_scores=observed_subthemes if observed_subthemes else subtheme_scores,
     )
+
+    if unobserved_subtheme_count > 0:
+        main_reason = (
+            main_reason.rstrip("。")
+            + f"，另有 {unobserved_subtheme_count} 个细分板块暂无行情或事件确认，已排除加权避免稀释。"
+        )
 
     return {
         "major_theme_id": major_theme_id,
@@ -1288,27 +1604,33 @@ def score_major_theme(
         "score_change_points_text": signed_points_text(score_change_points),
         "score_change_label": score_change_label(score_change_points),
 
-        "event_score_total": event_summary["event_score_total"],
-        "event_score_component": event_summary["event_score_component"],
-        "positive_event_score": event_summary["positive_event_score"],
-        "negative_event_score": event_summary["negative_event_score"],
-        "event_count": event_summary["event_count"],
-        "active_event_count": event_summary["active_event_count"],
-        "decayed_event_count": event_summary["decayed_event_count"],
-        "positive_event_count": event_summary["positive_event_count"],
-        "negative_event_count": event_summary["negative_event_count"],
-        "top_events": event_summary["top_events"],
+        "event_score_total": round(event_score_total, 4),
+        "event_score_component": round(clamp(event_score_total * 1.5, -25.0, 25.0), 4),
+        "positive_event_score": round(positive_event_score, 4),
+        "negative_event_score": round(negative_event_score, 4),
+        "event_count": event_count,
+        "active_event_count": active_event_count,
+        "decayed_event_count": decayed_event_count,
 
         "matched_symbol_count": matched_symbol_count,
         "total_symbol_count": total_symbol_count,
         "coverage_ratio": round(matched_symbol_count / max(1, total_symbol_count), 4),
         "subtheme_count": len(subtheme_scores),
+        "observed_subtheme_count": observed_subtheme_count,
+        "unobserved_subtheme_count": unobserved_subtheme_count,
         "positive_subtheme_count": positive_subtheme_count,
         "hot_subtheme_count": hot_subtheme_count,
         "heatmap": heatmap,
         "heat_level": heat_level_from_score(today_score),
         "main_reason": main_reason,
         "reason": main_reason,
+
+        "score_explanation": {
+            "formula": "大方向今日分 = 核心活跃细分板块60% + 全部活跃细分板块30% + 大方向事件分10%",
+            "weighting_note": "完全没有行情和事件确认的细分板块保留展示，但不参与大方向加权，避免数据缺失导致主线分数被稀释。",
+            "observed_subtheme_count": observed_subtheme_count,
+            "unobserved_subtheme_count": unobserved_subtheme_count,
+        },
 
         "top_subthemes": [
             {
@@ -1329,10 +1651,11 @@ def score_major_theme(
                 "symbols": item.get("symbols", []),
                 "symbols_text": item.get("symbols_text", ""),
                 "matched_symbol_count": item.get("matched_symbol_count"),
+                "observed": item.get("observed"),
+                "major_weight": item.get("major_weight"),
                 "event_score_total": item.get("event_score_total"),
-                "event_score_component": item.get("event_score_component"),
                 "event_count": item.get("event_count"),
-                "top_events": item.get("top_events", [])[:3],
+                "top_events": item.get("top_events", []),
                 "top_symbols": [
                     symbol_row.get("symbol")
                     for symbol_row in item.get("top_symbols", [])[:5]
@@ -1472,10 +1795,10 @@ def build_theme_strength_snapshot(
         "methodology": {
             "major_view": "上方大方向蓝白热力图，每个方格显示今日分和7天分。",
             "subtheme_view": "点击大方向后，下方展示细分板块：今日分、7天分、变化、原因、股票。",
-            "today_score_formula": "今日分 = 行情均分45% + 扩散度15% + 龙头强度15% + 成交量确认10% + 事件分10% + 风险调整5%",
+            "today_score_formula": "细分板块今日分 = 行情均分45% + 扩散度15% + 龙头强度15% + 成交量确认10% + 事件分10% + 风险调整5%；大方向今日分 = 核心活跃细分板块60% + 全部活跃细分板块30% + 大方向事件分10%。",
             "event_score_integration": "事件分来自 event_scoring_engine.py，按 major_theme_id + subtheme_id 汇总；事件分组件限制在 -25 到 +25，防止新闻噪音压过行情确认。",
             "seven_day_score_note": "当前7天分为估算版；接入东方财富资讯和7天事件库后替换为真实7天事件分。",
-            "ui_note": "分数越高蓝色越深；分数低用灰白；风险高可用淡红边框提示。",
+            "ui_note": "分数越高蓝色越深；分数低用灰白；风险高可用淡红边框提示。无行情且无事件的细分板块不会稀释大方向总分。",
         },
     }
 
