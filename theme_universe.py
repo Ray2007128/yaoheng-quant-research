@@ -21,12 +21,13 @@
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 
-MODULE_VERSION = "1.1.0"
+MODULE_VERSION = "1.2.0"
 RESEARCH_MODE = "simulation_only"
 
 
@@ -4228,6 +4229,741 @@ def get_theme_universe_snapshot() -> Dict[str, Any]:
         "symbol_count": len(get_all_symbols()),
         "etf_count": len(get_all_etfs()),
     }
+
+
+
+# ============================================================
+# 资讯事件分类增强层 v2
+#
+# 目的：
+# 1. 提高 Alpaca News / 人工资讯 到行业主题的匹配率。
+# 2. 降低热力图里大量“事件 0.0”的情况。
+# 3. 保留原有 THEME_UNIVERSE 和原有 API，不删除任何已有主题。
+# 4. 通过关键词、公司别名、股票代码、ETF 多通道匹配主题。
+#
+# 注意：
+# - 这里只做研究模拟用的规则增强。
+# - 不调用外部 AI。
+# - 不构成真实交易建议。
+# ============================================================
+
+NEWS_CLASSIFICATION_VERSION = "news_classification_v2"
+
+COMPANY_ALIAS_MAP: Dict[str, List[str]] = {
+    "SPCX": [
+        "spacex",
+        "space x",
+        "starlink",
+        "falcon",
+        "dragon spacecraft",
+        "starship",
+        "sequoia capital partner roelof botha",
+    ],
+    "RKLB": [
+        "rocket lab",
+        "electron rocket",
+        "neutron rocket",
+    ],
+    "LUNR": [
+        "intuitive machines",
+        "lunar lander",
+        "moon mission",
+    ],
+    "ASTS": [
+        "ast spacemobile",
+        "space-based cellular",
+        "satellite broadband",
+    ],
+    "IRDM": [
+        "iridium",
+        "satellite communications",
+    ],
+    "PL": [
+        "planet labs",
+        "earth observation",
+    ],
+    "NVDA": [
+        "nvidia",
+        "blackwell",
+        "cuda",
+        "gb200",
+        "h100",
+        "h200",
+        "gpu supplier",
+    ],
+    "AMD": [
+        "advanced micro devices",
+        "mi300",
+        "mi350",
+        "radeon",
+        "epyc",
+    ],
+    "AVGO": [
+        "broadcom",
+        "custom silicon",
+        "ai asic",
+        "vmware",
+    ],
+    "MRVL": [
+        "marvell",
+        "optical dsp",
+        "custom chip",
+    ],
+    "SMCI": [
+        "super micro",
+        "supermicro",
+        "ai server",
+    ],
+    "MU": [
+        "micron",
+        "hbm",
+        "dram",
+        "nand",
+    ],
+    "TSM": [
+        "taiwan semiconductor",
+        "tsmc",
+        "cowos",
+    ],
+    "ASML": [
+        "asml",
+        "euv",
+        "lithography",
+    ],
+    "MSFT": [
+        "microsoft",
+        "azure",
+        "copilot",
+        "openai",
+    ],
+    "GOOGL": [
+        "google",
+        "alphabet",
+        "gemini",
+        "waymo",
+    ],
+    "META": [
+        "meta",
+        "facebook",
+        "instagram",
+        "llama",
+    ],
+    "AMZN": [
+        "amazon",
+        "aws",
+        "anthropic",
+    ],
+    "PLTR": [
+        "palantir",
+        "aip",
+    ],
+    "VRT": [
+        "vertiv",
+        "liquid cooling",
+        "datacenter power",
+        "data center power",
+    ],
+    "ETN": [
+        "eaton",
+        "electrical equipment",
+        "transformer",
+    ],
+    "PWR": [
+        "quanta services",
+        "grid construction",
+    ],
+    "CEG": [
+        "constellation energy",
+        "nuclear power",
+        "ai power deal",
+    ],
+    "VST": [
+        "vistra",
+        "power producer",
+    ],
+    "GEV": [
+        "ge vernova",
+        "grid equipment",
+        "gas turbine",
+    ],
+    "FCX": [
+        "freeport",
+        "freeport-mcmoran",
+        "copper miner",
+    ],
+    "SCCO": [
+        "southern copper",
+    ],
+    "TECK": [
+        "teck resources",
+    ],
+    "NEM": [
+        "newmont",
+    ],
+    "GOLD": [
+        "barrick",
+        "barrick gold",
+    ],
+    "GLD": [
+        "gold etf",
+        "spot gold",
+    ],
+    "SLV": [
+        "silver etf",
+        "spot silver",
+    ],
+    "CCJ": [
+        "cameco",
+    ],
+    "URA": [
+        "uranium etf",
+    ],
+    "XOM": [
+        "exxon",
+        "exxon mobil",
+    ],
+    "CVX": [
+        "chevron",
+    ],
+    "LNG": [
+        "cheniere",
+        "lng export",
+    ],
+    "LLY": [
+        "eli lilly",
+        "zepbound",
+        "mounjaro",
+    ],
+    "NVO": [
+        "novo nordisk",
+        "wegovy",
+        "ozempic",
+    ],
+    "XBI": [
+        "biotech etf",
+    ],
+    "IBIT": [
+        "ishares bitcoin trust",
+        "bitcoin etf",
+    ],
+    "FBTC": [
+        "fidelity bitcoin",
+    ],
+    "COIN": [
+        "coinbase",
+        "crypto exchange",
+    ],
+    "MSTR": [
+        "microstrategy",
+        "bitcoin treasury",
+    ],
+    "HOOD": [
+        "robinhood",
+        "retail brokerage",
+    ],
+    "JPM": [
+        "jpmorgan",
+        "jp morgan",
+    ],
+    "BAC": [
+        "bank of america",
+    ],
+    "GS": [
+        "goldman sachs",
+    ],
+    "MS": [
+        "morgan stanley",
+    ],
+    "BLK": [
+        "blackrock",
+    ],
+    "BX": [
+        "blackstone",
+    ],
+    "TSLA": [
+        "tesla",
+        "robotaxi",
+        "optimus",
+    ],
+}
+
+NEWS_THEME_KEYWORD_PATCHES: Dict[str, Dict[str, List[str]]] = {
+    "ai_technology": {
+        "keywords_en": [
+            "openai",
+            "anthropic",
+            "generative ai",
+            "ai boom",
+            "ai infrastructure",
+            "ai capex",
+            "ai datacenter",
+            "ai data center",
+            "ai model",
+            "frontier model",
+            "agentic ai",
+            "ai agent",
+            "gpu cluster",
+        ],
+        "keywords_cn": [
+            "生成式AI",
+            "AI基础设施",
+            "AI资本开支",
+            "AI数据中心",
+            "智能体",
+            "大模型训练",
+            "大模型推理",
+        ],
+    },
+    "semiconductors_electronics": {
+        "keywords_en": [
+            "hbm",
+            "dram",
+            "nand",
+            "cowos",
+            "euv",
+            "ai asic",
+            "custom silicon",
+            "chip supply",
+            "semiconductor cycle",
+        ],
+        "keywords_cn": [
+            "HBM",
+            "DRAM",
+            "NAND",
+            "CoWoS",
+            "EUV",
+            "AI ASIC",
+            "定制硅",
+            "芯片周期",
+        ],
+    },
+    "aerospace_defense": {
+        "keywords_en": [
+            "spacex",
+            "starlink",
+            "falcon",
+            "starship",
+            "space etf",
+            "space economy",
+            "rocket launch",
+            "satellite constellation",
+            "defense spending",
+            "missile defense",
+            "drone warfare",
+        ],
+        "keywords_cn": [
+            "SpaceX",
+            "星链",
+            "猎鹰火箭",
+            "星舰",
+            "航天ETF",
+            "太空经济",
+            "火箭发射",
+            "卫星星座",
+            "国防开支",
+            "导弹防御",
+            "无人机作战",
+        ],
+    },
+    "crypto_digital_assets": {
+        "keywords_en": [
+            "bitcoin etf",
+            "bitcoin treasury",
+            "stablecoin bill",
+            "crypto regulation",
+            "ethereum etf",
+            "digital asset treasury",
+            "crypto exchange volume",
+        ],
+        "keywords_cn": [
+            "比特币ETF",
+            "比特币财库",
+            "稳定币法案",
+            "加密监管",
+            "以太坊ETF",
+            "数字资产财库",
+            "加密交易量",
+        ],
+    },
+    "resources_metals": {
+        "keywords_en": [
+            "copper deficit",
+            "gold safe haven",
+            "central bank gold buying",
+            "uranium rally",
+            "critical minerals",
+            "rare earth export",
+            "lithium price",
+            "silver squeeze",
+            "mine disruption",
+        ],
+        "keywords_cn": [
+            "铜供需缺口",
+            "黄金避险",
+            "央行购金",
+            "铀价上涨",
+            "关键矿产",
+            "稀土出口",
+            "锂价",
+            "白银逼空",
+            "矿山扰动",
+        ],
+    },
+    "energy_chemicals": {
+        "keywords_en": [
+            "brent crude",
+            "wti crude",
+            "oil inventory",
+            "opec",
+            "lng export",
+            "natural gas demand",
+            "gas-fired power",
+            "chemical margin",
+        ],
+        "keywords_cn": [
+            "布伦特原油",
+            "WTI原油",
+            "原油库存",
+            "欧佩克",
+            "LNG出口",
+            "天然气需求",
+            "燃气发电",
+            "化工价差",
+        ],
+    },
+    "healthcare_biotech": {
+        "keywords_en": [
+            "fda approval",
+            "phase 2",
+            "phase 3",
+            "clinical readout",
+            "glp-1",
+            "obesity drug",
+            "oncology data",
+            "adc deal",
+            "biotech funding",
+        ],
+        "keywords_cn": [
+            "FDA获批",
+            "二期临床",
+            "三期临床",
+            "临床读出",
+            "GLP-1",
+            "减重药",
+            "肿瘤数据",
+            "ADC交易",
+            "生物科技融资",
+        ],
+    },
+    "financials_fintech": {
+        "keywords_en": [
+            "net interest income",
+            "credit loss",
+            "investment banking revenue",
+            "ipo pipeline",
+            "trading volume",
+            "asset management inflow",
+            "payment volume",
+        ],
+        "keywords_cn": [
+            "净利息收入",
+            "信用损失",
+            "投行业务收入",
+            "IPO储备",
+            "交易量",
+            "资管流入",
+            "支付交易额",
+        ],
+    },
+    "utilities_infrastructure": {
+        "keywords_en": [
+            "electricity load growth",
+            "grid bottleneck",
+            "transformer shortage",
+            "nuclear restart",
+            "baseload power",
+            "datacenter power demand",
+        ],
+        "keywords_cn": [
+            "用电负荷增长",
+            "电网瓶颈",
+            "变压器短缺",
+            "核电重启",
+            "基荷电力",
+            "数据中心电力需求",
+        ],
+    },
+    "software_cloud_internet": {
+        "keywords_en": [
+            "cloud growth",
+            "enterprise ai",
+            "saas demand",
+            "cybersecurity spending",
+            "digital advertising recovery",
+            "ai monetization",
+        ],
+        "keywords_cn": [
+            "云增长",
+            "企业AI",
+            "SaaS需求",
+            "网络安全支出",
+            "数字广告恢复",
+            "AI商业化",
+        ],
+    },
+    "consumer_retail": {
+        "keywords_en": [
+            "retail sales",
+            "consumer spending",
+            "same-store sales",
+            "e-commerce growth",
+            "travel demand",
+            "restaurant traffic",
+        ],
+        "keywords_cn": [
+            "零售销售",
+            "消费者支出",
+            "同店销售",
+            "电商增长",
+            "旅游需求",
+            "餐饮客流",
+        ],
+    },
+    "dividend_defensive": {
+        "keywords_en": [
+            "defensive rotation",
+            "dividend growth",
+            "shareholder return",
+            "risk-off",
+            "low volatility",
+        ],
+        "keywords_cn": [
+            "防御轮动",
+            "股息增长",
+            "股东回报",
+            "避险",
+            "低波动",
+        ],
+    },
+}
+
+
+def _append_theme_keywords_v2() -> None:
+    for major_theme_id, patch in NEWS_THEME_KEYWORD_PATCHES.items():
+        theme = THEME_UNIVERSE.get(major_theme_id)
+
+        if not theme:
+            continue
+
+        theme["keywords_cn"] = _merge_unique_text_list(
+            list(theme.get("keywords_cn", [])),
+            list(patch.get("keywords_cn", [])),
+        )
+
+        theme["keywords_en"] = _merge_unique_text_list(
+            list(theme.get("keywords_en", [])),
+            list(patch.get("keywords_en", [])),
+        )
+
+
+def _text_contains_phrase_v2(
+    normalized_text: str,
+    phrase: str,
+) -> bool:
+    clean_phrase = normalize_text(phrase)
+
+    if not clean_phrase:
+        return False
+
+    return clean_phrase in normalized_text
+
+
+def _matched_keywords_v2(
+    normalized_text: str,
+    keywords: List[str],
+) -> List[str]:
+    output = []
+
+    for keyword in keywords or []:
+        clean_keyword = str(keyword or "").strip()
+
+        if not clean_keyword:
+            continue
+
+        if _text_contains_phrase_v2(normalized_text, clean_keyword):
+            output.append(clean_keyword)
+
+    return output
+
+
+def _extract_symbols_and_aliases_v2(text: str) -> Dict[str, Any]:
+    normalized = normalize_text(text)
+    known_symbols = set(get_all_symbols() + get_all_etfs())
+    matched_symbols = []
+    matched_aliases = []
+
+    padded_text = (
+        " "
+        + re.sub(r"[^a-zA-Z0-9\-\._]+", " ", str(text or "").upper())
+        + " "
+    )
+
+    for symbol in sorted(known_symbols, key=len, reverse=True):
+        if not symbol:
+            continue
+
+        if f" {symbol.upper()} " in padded_text:
+            matched_symbols.append(symbol.upper())
+
+    for symbol, aliases in COMPANY_ALIAS_MAP.items():
+        for alias in aliases:
+            if _text_contains_phrase_v2(normalized, alias):
+                matched_symbols.append(symbol.upper())
+                matched_aliases.append(
+                    {
+                        "symbol": symbol.upper(),
+                        "alias": alias,
+                    }
+                )
+
+    return {
+        "symbols": unique_list(matched_symbols),
+        "aliases": matched_aliases,
+    }
+
+
+def _subtheme_symbol_match_score_v2(
+    matched_symbols: List[str],
+    subtheme: Dict[str, Any],
+) -> Dict[str, Any]:
+    subtheme_symbols = set(unique_list(list(subtheme.get("symbols", []))))
+    subtheme_etfs = set(unique_list(list(subtheme.get("etfs", []))))
+    subtheme_core = set(unique_list(list(subtheme.get("core_symbols", []))))
+
+    matched = []
+
+    for symbol in matched_symbols:
+        if symbol in subtheme_symbols or symbol in subtheme_etfs:
+            matched.append(symbol)
+
+    score = 0
+
+    for symbol in matched:
+        if symbol in subtheme_core:
+            score += 8
+        elif symbol in subtheme_symbols:
+            score += 5
+        elif symbol in subtheme_etfs:
+            score += 4
+
+    return {
+        "score": score,
+        "matched_symbols": unique_list(matched),
+    }
+
+
+def classify_event_text(text: str, max_results: int = 5) -> List[Dict[str, Any]]:
+    """
+    v2 规则分类：
+    1. 大方向关键词匹配
+    2. 细分板块关键词匹配
+    3. 股票代码 / ETF 直接匹配
+    4. 公司别名匹配，例如 SpaceX / Starlink / Nvidia / Broadcom
+    5. 保留可解释字段，方便复盘为什么新闻归到某个主题
+    """
+    normalized = normalize_text(text)
+    direction_info = estimate_event_direction_score(text)
+    symbol_info = _extract_symbols_and_aliases_v2(text)
+    matched_symbols_global = symbol_info["symbols"]
+    matched_aliases_global = symbol_info["aliases"]
+
+    candidates = []
+
+    for major_theme_id, theme in THEME_UNIVERSE.items():
+        matched_major_keywords = (
+            _matched_keywords_v2(normalized, list(theme.get("keywords_cn", [])))
+            + _matched_keywords_v2(normalized, list(theme.get("keywords_en", [])))
+        )
+
+        major_keyword_score = len(matched_major_keywords)
+
+        for subtheme_id, subtheme in theme.get("subthemes", {}).items():
+            matched_subtheme_keywords = (
+                _matched_keywords_v2(normalized, list(subtheme.get("keywords_cn", [])))
+                + _matched_keywords_v2(normalized, list(subtheme.get("keywords_en", [])))
+            )
+
+            symbol_match = _subtheme_symbol_match_score_v2(
+                matched_symbols=matched_symbols_global,
+                subtheme=subtheme,
+            )
+
+            keyword_score = (
+                major_keyword_score
+                + len(matched_subtheme_keywords) * 2
+            )
+
+            total_match_score = (
+                keyword_score
+                + symbol_match["score"]
+            )
+
+            if total_match_score <= 0:
+                continue
+
+            direction_adjustment = direction_info["raw_direction_score"]
+            estimated_event_score = (
+                total_match_score * 2
+                + direction_adjustment
+            )
+
+            matched_symbols = symbol_match["matched_symbols"]
+
+            alias_matches = [
+                item
+                for item in matched_aliases_global
+                if item.get("symbol") in matched_symbols
+            ]
+
+            candidates.append(
+                {
+                    "major_theme_id": major_theme_id,
+                    "major_theme_name": theme.get("name"),
+                    "major_display_name": theme.get("display_name", theme.get("name")),
+                    "subtheme_id": subtheme_id,
+                    "subtheme_name": subtheme.get("name"),
+                    "matched_keyword_score": total_match_score,
+                    "keyword_score": keyword_score,
+                    "symbol_match_score": symbol_match["score"],
+                    "estimated_direction": direction_info["direction"],
+                    "estimated_event_score": estimated_event_score,
+                    "affected_symbols": list(subtheme.get("symbols", [])),
+                    "affected_etfs": list(subtheme.get("etfs", [])),
+                    "matched_symbols": matched_symbols,
+                    "matched_aliases": alias_matches,
+                    "matched_major_keywords": matched_major_keywords[:20],
+                    "matched_subtheme_keywords": matched_subtheme_keywords[:20],
+                    "classification_method": NEWS_CLASSIFICATION_VERSION,
+                }
+            )
+
+    candidates.sort(
+        key=lambda item: (
+            item["matched_keyword_score"],
+            item["symbol_match_score"],
+            abs(item["estimated_event_score"]),
+        ),
+        reverse=True,
+    )
+
+    return candidates[:max(1, max_results)]
+
+
+_append_theme_keywords_v2()
+
+
+# ============================================================
+# 资讯事件分类增强层 v2 结束
 
 
 # ============================================================
