@@ -178,6 +178,14 @@ HISTORY_BACKFILL_INTERVAL_SECONDS = (
 
 REALTIME_OVERLAY_REFRESH_SECONDS = 15
 
+EVENT_SCORING_INITIAL_DELAY_SECONDS = 30
+
+EVENT_SCORING_REFRESH_INTERVAL_SECONDS = (
+    6
+    * 60
+    * 60
+)
+
 MAX_DISPATCH_RESULTS = 50
 
 MAX_FACTORY_RESULTS = 30
@@ -2935,6 +2943,171 @@ def start_initial_history_backfill():
 
 
 # ============================================================
+# 资讯事件评分自动刷新
+#
+# 目标：
+# - Railway 启动后自动读取一次 Alpaca News。
+# - 之后按固定间隔刷新事件分。
+# - 失败只记录日志，不影响主站启动。
+# ============================================================
+
+def run_event_score_refresh():
+    try:
+        result = (
+            event_scoring_engine
+            .build_event_score_snapshot(
+                max_age_hours=
+                    168,
+
+                include_decayed=
+                    True,
+
+                persist=
+                    True,
+
+                refresh_news=
+                    True,
+
+                force_news_refresh=
+                    False
+            )
+        )
+
+        summary = (
+            result.get(
+                "summary",
+                {}
+            )
+        )
+
+        news_refresh = (
+            result.get(
+                "news_refresh",
+                {}
+            )
+        )
+
+        print(
+            ">>> 资讯事件评分刷新：",
+            news_refresh.get(
+                "message",
+                "--"
+            ),
+            "total_event_count=",
+            summary.get(
+                "total_event_count",
+                0
+            ),
+            "theme_event_score_count=",
+            summary.get(
+                "theme_event_score_count",
+                0
+            )
+        )
+
+        return result
+
+    except Exception as exc:
+        print(
+            ">>> 资讯事件评分刷新异常：",
+            repr(
+                exc
+            )
+        )
+
+        return {
+            "ok":
+                False,
+
+            "message":
+                "资讯事件评分刷新异常",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+def start_initial_event_score_refresh():
+    trigger_background(
+        run_event_score_refresh,
+
+        delay_seconds=
+            EVENT_SCORING_INITIAL_DELAY_SECONDS
+    )
+
+    return {
+        "ok":
+            True,
+
+        "message": (
+            f"资讯事件评分首次刷新任务已安排，"
+            f"{EVENT_SCORING_INITIAL_DELAY_SECONDS} 秒后开始"
+        )
+    }
+
+
+def get_event_scoring_automation_status():
+    next_run_at = "--"
+
+    job_exists = False
+
+    try:
+        job = (
+            scheduler
+            .get_job(
+                "event_score_refresh_job"
+            )
+        )
+
+        job_exists = (
+            job is not None
+        )
+
+        if (
+            job is not None
+
+            and
+
+            job.next_run_time is not None
+        ):
+            next_run_at = (
+                utc_iso_text(
+                    job.next_run_time
+                )
+            )
+
+    except Exception:
+        next_run_at = "--"
+
+    return {
+        "enabled":
+            job_exists,
+
+        "scheduler_running":
+            scheduler.running,
+
+        "initial_delay_seconds":
+            EVENT_SCORING_INITIAL_DELAY_SECONDS,
+
+        "interval_seconds":
+            EVENT_SCORING_REFRESH_INTERVAL_SECONDS,
+
+        "interval_hours":
+            round(
+                EVENT_SCORING_REFRESH_INTERVAL_SECONDS
+                /
+                3600,
+                2
+            ),
+
+        "next_run_at":
+            next_run_at
+    }
+
+
+# ============================================================
 # 盘中实时决策叠加层
 #
 # 将日级研究模拟决策单与盘中市场信号合并。
@@ -3231,6 +3404,10 @@ def start_system_components():
 
     print(
         ">>> 模拟持仓账本已启动"
+    )
+
+    print(
+        ">>> 资讯事件评分自动刷新已启动"
     )
 
     print(
@@ -4047,6 +4224,9 @@ def system_status():
 
         "history_backfill_automation":
             get_history_backfill_automation_status(),
+
+        "event_scoring_automation":
+            get_event_scoring_automation_status(),
 
         "realtime_control":
             public_realtime_control_status(),
