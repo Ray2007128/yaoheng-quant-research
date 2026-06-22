@@ -1697,3 +1697,429 @@ td.expr{
             6px;
     }
 }
+
+/* ==========================================================
+   新版决策中心：主题主线决策单样式增强
+   ========================================================== */
+
+#view-decision .panel{
+    position:
+        relative;
+}
+
+
+#view-decision .decision-header{
+    padding-bottom:
+        8px;
+
+    border-bottom:
+        1px solid
+        var(
+            --border
+        );
+}
+
+
+#view-decision .decision-header h2{
+    margin-bottom:
+        8px;
+}
+
+
+#view-decision .decision-summary{
+    border-color:
+        rgba(
+            37,
+            99,
+            235,
+            0.18
+        );
+
+    background:
+        linear-gradient(
+            135deg,
+            #eff6ff,
+            #ffffff
+        );
+
+    color:
+        #1e293b;
+
+    font-size:
+        14px;
+
+    font-weight:
+        650;
+}
+
+
+#decisionThemeSummary{
+    display:
+        inline-flex;
+
+    align-items:
+        center;
+
+    gap:
+        8px;
+
+    padding:
+        8px
+        12px;
+
+    border:
+        1px solid
+        rgba(
+            37,
+            99,
+            235,
+            0.14
+        );
+
+    border-radius:
+        999px;
+
+    background:
+        var(
+            --blue-soft
+        );
+
+    color:
+        var(
+            --blue
+        );
+
+    font-size:
+        13px;
+
+    font-weight:
+        750;
+}
+
+
+#view-decision .cards .card{
+    overflow:
+        hidden;
+}
+
+
+#view-decision .cards .card p{
+    font-weight:
+        700;
+}
+
+
+#view-decision .cards .card h2{
+    word-break:
+        break-word;
+}
+
+
+#view-decision .table-wrap{
+    overflow-x:
+        auto;
+
+    border:
+        1px solid
+        var(
+            --border
+        );
+
+    border-radius:
+        12px;
+}
+
+
+#view-decision table{
+    min-width:
+        860px;
+
+    background:
+        #ffffff;
+}
+
+
+#view-decision thead th{
+    position:
+        sticky;
+
+    top:
+        0;
+
+    z-index:
+        1;
+
+    background:
+        #f8fafc;
+
+    color:
+        #475467;
+
+    font-weight:
+        850;
+}
+
+
+#view-decision tbody tr:hover{
+    background:
+        #f8fafc;
+}
+
+
+#decisionFocusThemeTable tr,
+#decisionEventThemeTable tr,
+#decisionWatchThemeTable tr{
+    border-left:
+        4px solid
+        transparent;
+}
+
+
+#decisionFocusThemeTable tr{
+    border-left-color:
+        var(
+            --green
+        );
+}
+
+
+#decisionEventThemeTable tr{
+    border-left-color:
+        var(
+            --purple
+        );
+}
+
+
+#decisionWatchThemeTable tr{
+    border-left-color:
+        var(
+            --amber
+        );
+}
+
+
+#decisionSectorTable tr{
+    border-left:
+        4px solid
+        #cbd5e1;
+}
+
+
+#decisionPositiveTable tr:nth-child(4n + 1),
+#decisionPositiveTable tr:nth-child(4n + 2){
+    background:
+        rgba(
+            236,
+            253,
+            243,
+            0.38
+        );
+}
+
+
+#decisionReduceTable tr:nth-child(4n + 1),
+#decisionReduceTable tr:nth-child(4n + 2){
+    background:
+        rgba(
+            255,
+            251,
+            235,
+            0.46
+        );
+}
+
+
+#decisionPositiveTable td.expr,
+#decisionReduceTable td.expr{
+    color:
+        #475467;
+
+    background:
+        #f8fafc;
+
+    font-size:
+        12px;
+
+    line-height:
+        1.6;
+}
+
+
+#view-decision .badge{
+    white-space:
+        nowrap;
+}
+
+
+#view-decision td{
+    line-height:
+        1.55;
+}
+
+
+#view-decision td strong{
+    color:
+        #101828;
+}
+
+
+.decision-risk-list{
+    padding:
+        0;
+
+    list-style:
+        none;
+}
+
+
+.decision-risk-list li{
+    margin-bottom:
+        10px;
+
+    padding:
+        11px
+        13px;
+
+    border:
+        1px solid
+        var(
+            --border
+        );
+
+    border-radius:
+        10px;
+
+    background:
+        #f8fafc;
+
+    color:
+        #475467;
+
+    font-size:
+        13px;
+
+    line-height:
+        1.65;
+}
+
+
+#decisionRiskWarnings li{
+    border-left:
+        4px solid
+        var(
+            --amber
+        );
+}
+
+
+#decisionReviewPlan li{
+    border-left:
+        4px solid
+        var(
+            --blue
+        );
+}
+
+
+#decisionRefreshButton{
+    box-shadow:
+        0 8px 20px
+        rgba(
+            124,
+            58,
+            237,
+            0.16
+        );
+}
+
+
+button:disabled{
+    cursor:
+        not-allowed;
+
+    opacity:
+        0.55;
+
+    filter:
+        grayscale(
+            0.18
+        );
+}
+
+
+button:disabled:hover{
+    opacity:
+        0.55;
+}
+
+
+@media(
+    max-width:
+        1000px
+){
+    #view-decision .decision-header{
+        flex-direction:
+            column;
+    }
+
+    #view-decision .decision-header > div:last-child{
+        display:
+            flex;
+
+        flex-wrap:
+            wrap;
+
+        gap:
+            8px;
+    }
+
+    #view-decision table{
+        min-width:
+            780px;
+    }
+}
+
+
+@media(
+    max-width:
+        620px
+){
+    #view-decision .decision-summary{
+        font-size:
+            13px;
+    }
+
+    #decisionThemeSummary{
+        display:
+            flex;
+
+        width:
+            100%;
+
+        border-radius:
+            12px;
+    }
+
+    #view-decision table{
+        min-width:
+            720px;
+    }
+
+    #view-decision .table-wrap{
+        margin-left:
+            -2px;
+
+        margin-right:
+            -2px;
+    }
+
+    #view-decision .decision-header button{
+        width:
+            100%;
+
+        margin-right:
+            0;
+    }
+}
+
