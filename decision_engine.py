@@ -37,7 +37,7 @@ except Exception:
 # ============================================================
 
 
-MODULE_VERSION = "2.1.0"
+MODULE_VERSION = "2.1.1"
 RESEARCH_MODE = "simulation_only"
 
 
@@ -1514,11 +1514,19 @@ def risk_adjustment_from_market(
 
 
 def mainline_stage_label(
-    final_score,
+    mainline_strength_score,
     market_confirmation_score,
     event_confirmation_score,
     sector_confirmation
 ):
+    """
+    主线阶段只判断“方向是否成立”。
+
+    注意：
+    - 这里不直接扣市场风险。
+    - 市场高波动、风险预算偏低，应影响 action / 仓位，
+      不应把已经升温的主线直接打成“降温回避”。
+    """
     sector_matched = bool(
         sector_confirmation.get(
             "matched"
@@ -1526,11 +1534,11 @@ def mainline_stage_label(
     )
 
     if (
-        final_score >= 82
+        mainline_strength_score >= 82
         and
         market_confirmation_score >= 70
         and
-        event_confirmation_score >= 65
+        event_confirmation_score >= 62
     ):
         if sector_matched:
             return "主线确认"
@@ -1538,17 +1546,17 @@ def mainline_stage_label(
         return "主线升温，等待ETF确认"
 
     if (
-        final_score >= 72
+        mainline_strength_score >= 72
     ):
         return "事件与行情共振"
 
     if (
-        final_score >= 62
+        mainline_strength_score >= 62
     ):
         return "提前观察"
 
     if (
-        final_score >= 50
+        mainline_strength_score >= 50
     ):
         return "中性观察"
 
@@ -1557,8 +1565,16 @@ def mainline_stage_label(
 
 def mainline_action_label(
     stage,
-    regime_snapshot
+    regime_snapshot,
+    risk_adjusted_score=None
 ):
+    """
+    动作建议才考虑市场风险。
+
+    例如：
+    - AI / 科技可以是主线确认；
+    - 但在高波动风险下，动作应是控制模拟仓位，而不是否认主线。
+    """
     regime = str(
         regime_snapshot.get(
             "regime",
@@ -1566,17 +1582,43 @@ def mainline_action_label(
         )
     )
 
+    exposure_pct = safe_float(
+        regime_snapshot.get(
+            "suggested_equity_exposure_pct",
+            40.0
+        )
+    )
+
+    high_risk_market = (
+        "高波" in regime
+        or
+        "防御" in regime
+        or
+        exposure_pct <= 30
+    )
+
+    adjusted_score = safe_float(
+        risk_adjusted_score,
+        50.0
+    )
+
     if stage == "主线确认":
-        if "高波" in regime or "防御" in regime:
-            return "确认主线但控制模拟仓位"
+        if high_risk_market:
+            return "主线确认但控制模拟仓位"
 
         return "可作为模拟配置核心"
 
     if stage == "主线升温，等待ETF确认":
+        if high_risk_market:
+            return "等待回撤与ETF确认"
+
         return "观察龙头与ETF确认"
 
     if stage == "事件与行情共振":
-        return "小仓位模拟或等待回撤"
+        if high_risk_market:
+            return "小仓位模拟或等待回撤"
+
+        return "可小仓位模拟"
 
     if stage == "提前观察":
         return "加入观察池"
@@ -1584,7 +1626,10 @@ def mainline_action_label(
     if stage == "中性观察":
         return "继续跟踪"
 
-    return "暂时回避"
+    if adjusted_score < 35:
+        return "暂时回避"
+
+    return "低优先级观察"
 
 
 def build_mainline_reason(
@@ -1640,7 +1685,7 @@ def build_mainline_reason(
     return (
         f"{name} 今日点数 {today_text_value}，7天点数 {seven_day_text_value}，"
         f"事件分 {event_score}，{sector_text}；"
-        f"综合分 {round_number(final_score)}，判断为“{stage}”，动作建议为“{action}”。"
+        f"主线强度分 {round_number(final_score)}，判断为“{stage}”，动作建议为“{action}”。"
     )
 
 
@@ -1721,7 +1766,7 @@ def build_unified_mainline_decisions(
             theme_row
         )
 
-        final_score = clamp(
+        mainline_strength_score = clamp(
             theme_score
             *
             0.30
@@ -1740,15 +1785,23 @@ def build_unified_mainline_decisions(
             +
             confidence_score
             *
-            0.12
+            0.12,
+            0.0,
+            100.0
+        )
+
+        risk_adjusted_score = clamp(
+            mainline_strength_score
             +
             risk_adjustment,
             0.0,
             100.0
         )
 
+        final_score = mainline_strength_score
+
         stage = mainline_stage_label(
-            final_score,
+            mainline_strength_score,
             market_confirmation_score,
             event_confirmation_score,
             sector_confirmation
@@ -1756,7 +1809,9 @@ def build_unified_mainline_decisions(
 
         action = mainline_action_label(
             stage,
-            regime_snapshot
+            regime_snapshot,
+            risk_adjusted_score=
+                risk_adjusted_score
         )
 
         output.append(
@@ -1781,6 +1836,16 @@ def build_unified_mainline_decisions(
                 "final_score":
                     round_number(
                         final_score
+                    ),
+
+                "mainline_strength_score":
+                    round_number(
+                        mainline_strength_score
+                    ),
+
+                "risk_adjusted_score":
+                    round_number(
+                        risk_adjusted_score
                     ),
 
                 "theme_score":
@@ -1914,7 +1979,7 @@ def build_unified_mainline_decisions(
             SECTOR_CONFIRMATION_MISSING_SCORE
         )
 
-        final_score = clamp(
+        mainline_strength_score = clamp(
             sector_score
             *
             0.60
@@ -1925,12 +1990,20 @@ def build_unified_mainline_decisions(
             +
             62.0
             *
-            0.12
+            0.12,
+            0.0,
+            100.0
+        )
+
+        risk_adjusted_score = clamp(
+            mainline_strength_score
             +
             risk_adjustment,
             0.0,
             100.0
         )
+
+        final_score = mainline_strength_score
 
         if final_score >= 70:
             stage = "行业轮动确认，等待主题映射"
@@ -1941,7 +2014,9 @@ def build_unified_mainline_decisions(
 
         action = mainline_action_label(
             stage,
-            regime_snapshot
+            regime_snapshot,
+            risk_adjusted_score=
+                risk_adjusted_score
         )
 
         output.append(
@@ -1961,6 +2036,16 @@ def build_unified_mainline_decisions(
                 "final_score":
                     round_number(
                         final_score
+                    ),
+
+                "mainline_strength_score":
+                    round_number(
+                        mainline_strength_score
+                    ),
+
+                "risk_adjusted_score":
+                    round_number(
+                        risk_adjusted_score
                     ),
 
                 "theme_score":
