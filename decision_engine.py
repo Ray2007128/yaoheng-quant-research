@@ -37,7 +37,7 @@ except Exception:
 # ============================================================
 
 
-MODULE_VERSION = "2.1.1"
+MODULE_VERSION = "2.1.2"
 RESEARCH_MODE = "simulation_only"
 
 
@@ -2330,6 +2330,365 @@ def build_daily_brief_from_mainlines(
     )
 
 
+def build_frontend_mainline_table_rows(
+    mainline_decisions
+):
+    """
+    给 Dashboard 前端使用的稳定主线表格字段。
+
+    说明：
+    - mainline_decisions 是研究决策原始结构；
+    - frontend_mainline_rows / decision_center.mainline_table_rows
+      是前端表格专用结构；
+    - 两者同时保留，避免前端因为字段路径变化而空表。
+    """
+    rows = []
+
+    for index, item in enumerate(
+        mainline_decisions
+        or
+        []
+    ):
+        sector_confirmation = item.get(
+            "sector_confirmation",
+            {}
+        )
+
+        if not isinstance(
+            sector_confirmation,
+            dict
+        ):
+            sector_confirmation = {}
+
+        rows.append(
+            {
+                "rank":
+                    index
+                    +
+                    1,
+
+                "name":
+                    item.get(
+                        "name",
+                        "--"
+                    ),
+
+                "major_theme_id":
+                    item.get(
+                        "major_theme_id"
+                    ),
+
+                "source":
+                    item.get(
+                        "source",
+                        "综合主线"
+                    ),
+
+                "stage":
+                    item.get(
+                        "stage",
+                        item.get(
+                            "decision_label",
+                            "--"
+                        )
+                    ),
+
+                "decision_label":
+                    item.get(
+                        "decision_label",
+                        item.get(
+                            "stage",
+                            "--"
+                        )
+                    ),
+
+                "action":
+                    item.get(
+                        "action",
+                        "--"
+                    ),
+
+                "final_score":
+                    round_number(
+                        item.get(
+                            "final_score"
+                        )
+                    ),
+
+                "mainline_strength_score":
+                    round_number(
+                        item.get(
+                            "mainline_strength_score",
+                            item.get(
+                                "final_score",
+                                0.0
+                            )
+                        )
+                    ),
+
+                "risk_adjusted_score":
+                    round_number(
+                        item.get(
+                            "risk_adjusted_score",
+                            item.get(
+                                "final_score",
+                                0.0
+                            )
+                        )
+                    ),
+
+                "theme_score":
+                    round_number(
+                        item.get(
+                            "theme_score"
+                        )
+                    ),
+
+                "market_confirmation_score":
+                    round_number(
+                        item.get(
+                            "market_confirmation_score"
+                        )
+                    ),
+
+                "event_confirmation_score":
+                    round_number(
+                        item.get(
+                            "event_confirmation_score"
+                        )
+                    ),
+
+                "sector_confirmation_score":
+                    round_number(
+                        item.get(
+                            "sector_confirmation_score"
+                        )
+                    ),
+
+                "confidence_score":
+                    round_number(
+                        item.get(
+                            "confidence_score"
+                        )
+                    ),
+
+                "risk_adjustment":
+                    round_number(
+                        item.get(
+                            "risk_adjustment"
+                        )
+                    ),
+
+                "today_points":
+                    item.get(
+                        "today_points",
+                        0
+                    ),
+
+                "today_points_text":
+                    item.get(
+                        "today_points_text",
+                        str(
+                            item.get(
+                                "today_points",
+                                0
+                            )
+                        )
+                    ),
+
+                "seven_day_points":
+                    item.get(
+                        "seven_day_points",
+                        0
+                    ),
+
+                "seven_day_points_text":
+                    item.get(
+                        "seven_day_points_text",
+                        str(
+                            item.get(
+                                "seven_day_points",
+                                0
+                            )
+                        )
+                    ),
+
+                "event_score_total":
+                    round_number(
+                        item.get(
+                            "event_score_total"
+                        )
+                    ),
+
+                "event_count":
+                    safe_int(
+                        item.get(
+                            "event_count"
+                        )
+                    ),
+
+                "confidence_level":
+                    item.get(
+                        "confidence_level",
+                        "medium"
+                    ),
+
+                "sector_confirmation":
+                    sector_confirmation,
+
+                "sector_confirmation_text":
+                    build_frontend_sector_confirmation_text(
+                        sector_confirmation
+                    ),
+
+                "reason":
+                    item.get(
+                        "reason",
+                        "--"
+                    ),
+
+                "top_subthemes":
+                    item.get(
+                        "top_subthemes",
+                        []
+                    ),
+
+                "top_events":
+                    item.get(
+                        "top_events",
+                        []
+                    )
+            }
+        )
+
+    return rows
+
+
+def build_frontend_sector_confirmation_text(
+    sector_confirmation
+):
+    if not isinstance(
+        sector_confirmation,
+        dict
+    ):
+        return "行业/ETF确认不足"
+
+    if not sector_confirmation.get(
+        "matched"
+    ):
+        return "行业/ETF确认不足"
+
+    name = sector_confirmation.get(
+        "name",
+        "--"
+    )
+
+    symbol = sector_confirmation.get(
+        "symbol",
+        "--"
+    )
+
+    score = sector_confirmation.get(
+        "confirmation_score",
+        "--"
+    )
+
+    if symbol and symbol != "--":
+        return (
+            f"{name}（{symbol}）｜确认分 {score}"
+        )
+
+    return (
+        f"{name}｜确认分 {score}"
+    )
+
+
+def build_decision_center_payload(
+    report,
+    mainline_decisions,
+    mainline_groups
+):
+    """
+    构建 Dashboard 决策中心专用 payload。
+
+    这个字段是为了让前端稳定读取：
+    - 不再依赖多个旧字段拼接；
+    - 不影响原有 top-level mainline_decisions；
+    - 方便后续把“综合主线判断”作为唯一主线表。
+    """
+    table_rows = build_frontend_mainline_table_rows(
+        mainline_decisions
+    )
+
+    focus_rows = as_list(
+        mainline_groups.get(
+            "focus"
+        )
+    )
+
+    watch_rows = as_list(
+        mainline_groups.get(
+            "watch"
+        )
+    )
+
+    avoid_rows = as_list(
+        mainline_groups.get(
+            "avoid"
+        )
+    )
+
+    return {
+        "ok":
+            True,
+
+        "module_version":
+            MODULE_VERSION,
+
+        "generated_at":
+            report.get(
+                "generated_at",
+                now_text()
+            ),
+
+        "mainline_summary":
+            build_mainline_summary(
+                mainline_decisions
+            ),
+
+        "mainline_table_rows":
+            table_rows,
+
+        "mainline_table_count":
+            len(
+                table_rows
+            ),
+
+        "focus_count":
+            len(
+                focus_rows
+            ),
+
+        "watch_count":
+            len(
+                watch_rows
+            ),
+
+        "avoid_count":
+            len(
+                avoid_rows
+            ),
+
+        "display_mode":
+            "unified_mainline",
+
+        "message":
+            (
+                f"综合主线表格字段已生成 {len(table_rows)} 条。"
+            )
+    }
+
+
 
 def collect_theme_symbol_pool(
     theme_rows
@@ -3762,14 +4121,30 @@ def build_daily_decision_snapshot(
                 }
         },
 
+        "frontend_mainline_rows":
+            build_frontend_mainline_table_rows(
+                mainline_decisions
+            ),
+
+        "decision_center":
+            None,
+
         "notes": [
             "当前所有结论均为研究模拟，不构成投资建议。",
             "模拟仓位仅用于组合构建测试，不能用于真实下单。",
             "综合主线判断由主题强度、事件分、行情确认、行业/ETF轮动和市场风险约束共同生成；旧版行业轮动只作为确认项，不再单独作为最终结论。",
+            "decision_center.mainline_table_rows 是前端综合主线判断表的稳定读取字段。",
             "后续仍需接入更细的卖出规则、拥挤度模块和模型复盘。"
         ]
     }
 
+    report[
+        "decision_center"
+    ] = build_decision_center_payload(
+        report,
+        mainline_decisions,
+        mainline_groups
+    )
     DECISION_DIR.mkdir(
         parents=
             True,
