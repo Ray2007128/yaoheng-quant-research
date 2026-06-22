@@ -1906,14 +1906,14 @@
                     id="decisionCenterSummary"
                     class="decision-summary"
                 >
-                    正在等待市场状态、主题主线、事件评分和个股评分结果。
+                    正在等待市场状态、综合主线、事件评分、行业确认和个股评分结果。
                 </p>
 
                 <p
                     id="decisionThemeSummary"
                     class="research-note"
                 >
-                    主题主线：等待加载。
+                    综合主线：等待加载。
                 </p>
 
             </section>
@@ -1937,7 +1937,7 @@
                 </div>
 
                 <div class="card">
-                    <p>重点主线数量</p>
+                    <p>综合主线数量</p>
                     <h2 id="decisionFocusSectorCount">0</h2>
                 </div>
 
@@ -1947,11 +1947,11 @@
             <section class="panel">
 
                 <h2>
-                    新版主题主线
+                    综合主线判断
                 </h2>
 
                 <p class="research-note">
-                    这里展示新版 theme_strength_engine.py + event_scoring_engine.py 生成的主线判断。旧版行业轮动只作为辅助参考。
+                    这里是最终主线结论。系统会综合主题强度、事件评分、行情确认、行业 / ETF 轮动确认和市场风险约束，不再把新版主题与旧版行业轮动拆开判断。
                 </p>
 
                 <div class="table-wrap">
@@ -1961,13 +1961,13 @@
                         <thead>
 
                             <tr>
-                                <th>主题方向</th>
-                                <th>判断</th>
-                                <th>今日</th>
-                                <th>7天</th>
-                                <th>事件分</th>
-                                <th>可信度</th>
-                                <th>原因</th>
+                                <th>主线方向</th>
+                                <th>综合判断</th>
+                                <th>今日与综合分</th>
+                                <th>7天与主题分</th>
+                                <th>事件确认</th>
+                                <th>可信度与行业确认</th>
+                                <th>综合原因</th>
                             </tr>
 
                         </thead>
@@ -1982,14 +1982,18 @@
             </section>
 
 
-            <section class="panel">
+            <section
+                class="panel"
+                style="display: none;"
+                aria-hidden="true"
+            >
 
                 <h2>
-                    事件驱动方向
+                    综合主线辅助容器
                 </h2>
 
                 <p class="research-note">
-                    事件驱动方向代表最近资讯事件分较明显的主题，仍需结合行情扩散和成交量确认。
+                    以下容器仅用于兼容前端逻辑。事件驱动、观察主线和行业轮动已经合并进上方“综合主线判断”。
                 </p>
 
                 <div class="table-wrap">
@@ -1999,11 +2003,11 @@
                         <thead>
 
                             <tr>
-                                <th>主题方向</th>
+                                <th>方向</th>
                                 <th>判断</th>
                                 <th>今日</th>
                                 <th>7天</th>
-                                <th>事件分</th>
+                                <th>事件</th>
                                 <th>可信度</th>
                                 <th>原因</th>
                             </tr>
@@ -2017,18 +2021,6 @@
 
                 </div>
 
-            </section>
-
-
-            <section class="panel">
-
-                <h2>
-                    观察主线
-                </h2>
-
-                <p class="research-note">
-                    观察主线表示已有一定升温迹象，但仍未达到高置信主线确认标准。
-                </p>
 
                 <div class="table-wrap">
 
@@ -2037,11 +2029,11 @@
                         <thead>
 
                             <tr>
-                                <th>主题方向</th>
+                                <th>方向</th>
                                 <th>判断</th>
                                 <th>今日</th>
                                 <th>7天</th>
-                                <th>事件分</th>
+                                <th>事件</th>
                                 <th>可信度</th>
                                 <th>原因</th>
                             </tr>
@@ -2055,18 +2047,6 @@
 
                 </div>
 
-            </section>
-
-
-            <section class="panel">
-
-                <h2>
-                    旧版行业轮动辅助参考
-                </h2>
-
-                <p class="research-note">
-                    该表来自旧版 sector_rotation.py。若这里暂无重点方向，不代表新版主题主线为空；新版主线请以上方“新版主题主线”为准。
-                </p>
 
                 <div class="table-wrap">
 
@@ -2075,11 +2055,11 @@
                         <thead>
 
                             <tr>
-                                <th>方向 / 主题</th>
-                                <th>来源 / ETF</th>
-                                <th>判断 / 综合分</th>
-                                <th>信号 / 点数</th>
-                                <th>事件 / 区间收益</th>
+                                <th>方向</th>
+                                <th>来源</th>
+                                <th>综合</th>
+                                <th>点数</th>
+                                <th>确认</th>
                                 <th>说明</th>
                             </tr>
 
