@@ -6275,3 +6275,522 @@ async function loadDecisionCenter() {
     decisionFinalRenderWarnings(report);
     decisionFinalRenderReviewPlan(report);
 }
+
+/* ==========================================================
+   最终综合主线文字解析兜底层
+
+   目的：
+   1. 当 mainline_decisions 数组没有进入前端时，
+      从 daily_brief / summary_lines 里的“综合主线判断”文字解析主线。
+   2. 修复“上方摘要有 AI / 科技，但下方综合主线判断表格为空”的问题。
+   3. 不删除原有功能；只增强决策中心表格兜底渲染。
+   ========================================================== */
+
+function decisionUltimateCleanText(value) {
+    return String(value || "")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+function decisionUltimateSummaryText(report) {
+    const lines = [];
+
+    if (report.daily_brief) {
+        lines.push(report.daily_brief);
+    }
+
+    if (Array.isArray(report.summary_lines)) {
+        report.summary_lines.forEach(item => {
+            if (item) {
+                lines.push(item);
+            }
+        });
+    }
+
+    if (report.summary) {
+        lines.push(JSON.stringify(report.summary));
+    }
+
+    return decisionUltimateCleanText(lines.join(" "));
+}
+
+function decisionUltimateParseMainlineFromText(report) {
+    const text = decisionUltimateSummaryText(report);
+
+    if (!text) {
+        return [];
+    }
+
+    const markerList = [
+        "综合主线判断：",
+        "综合主线：",
+        "当前重点主线为：",
+        "当前重点主线：",
+        "重点主线："
+    ];
+
+    let mainText = "";
+
+    for (const marker of markerList) {
+        const index = text.indexOf(marker);
+
+        if (index >= 0) {
+            mainText = text.slice(index + marker.length);
+            break;
+        }
+    }
+
+    if (!mainText) {
+        return [];
+    }
+
+    const stopMarkers = [
+        "。模拟买入",
+        "；模拟买入",
+        "。提前铺垫",
+        "；提前铺垫",
+        "。风险",
+        "；风险",
+        "。旧版",
+        "；旧版"
+    ];
+
+    for (const marker of stopMarkers) {
+        const index = mainText.indexOf(marker);
+
+        if (index >= 0) {
+            mainText = mainText.slice(0, index);
+        }
+    }
+
+    mainText = mainText
+        .replace(/。$/g, "")
+        .replace(/；$/g, "")
+        .trim();
+
+    if (!mainText) {
+        return [];
+    }
+
+    const parts = mainText
+        .split(/[、;]/)
+        .map(item => item.trim())
+        .filter(Boolean);
+
+    const rows = [];
+
+    parts.forEach((part, index) => {
+        const nameMatch = part.match(/^([^（(]+)/);
+        const scoreMatch = part.match(/综合\s*([0-9]+(?:\.[0-9]+)?)/);
+        const stageMatch = part.match(/，([^，）)]+?)(?:，|）|\))/);
+
+        const name = nameMatch ? nameMatch[1].trim() : part;
+        const score = scoreMatch ? Number(scoreMatch[1]) : 0;
+        const stage = stageMatch ? stageMatch[1].trim() : "综合主线观察";
+
+        if (!name) {
+            return;
+        }
+
+        rows.push({
+            name,
+            final_score: score || Math.max(70 - index * 4, 50),
+            stage,
+            action: stage.includes("确认")
+                ? "控制仓位观察"
+                : "等待确认",
+            source: "summary_text_fallback",
+            today_points: "--",
+            seven_day_points: "--",
+            event_score_total: 0,
+            event_count: "--",
+            confidence_level: "medium",
+            sector_confirmation_score: "--",
+            reason: part,
+            sector_confirmation: {
+                matched: false,
+                name: "--",
+                symbol: "--",
+                confirmation_score: "--"
+            }
+        });
+    });
+
+    return rows;
+}
+
+function decisionUltimateExistingRows(report) {
+    if (typeof decisionFinalExtractMainlineRows === "function") {
+        const rows = decisionFinalExtractMainlineRows(report);
+
+        if (Array.isArray(rows) && rows.length) {
+            return rows;
+        }
+    }
+
+    if (Array.isArray(report.mainline_decisions) && report.mainline_decisions.length) {
+        return report.mainline_decisions;
+    }
+
+    if (
+        report.themes
+        &&
+        Array.isArray(report.themes.mainline_decisions)
+        &&
+        report.themes.mainline_decisions.length
+    ) {
+        return report.themes.mainline_decisions;
+    }
+
+    return decisionUltimateParseMainlineFromText(report);
+}
+
+function decisionUltimateRenderMainlineTable(report) {
+    const table = document.getElementById("decisionFocusThemeTable");
+
+    if (!table) {
+        return 0;
+    }
+
+    const rows = decisionUltimateExistingRows(report);
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="7">
+                    当前暂无综合主线判断。后端摘要也未解析出主线文字。
+                </td>
+            </tr>
+        `;
+
+        return 0;
+    }
+
+    rows.forEach(item => {
+        const name = (
+            item.name
+            ||
+            item.major_display_name
+            ||
+            item.major_theme_name
+            ||
+            item.sector_name
+            ||
+            item.symbol
+            ||
+            "--"
+        );
+
+        const stage = (
+            item.stage
+            ||
+            item.decision_label
+            ||
+            item.decision
+            ||
+            "综合主线观察"
+        );
+
+        const action = (
+            item.action
+            ||
+            stage
+            ||
+            "--"
+        );
+
+        const finalScore = (
+            item.final_score
+            ??
+            item.mainline_strength_score
+            ??
+            item.priority_score
+            ??
+            item.mainline_score
+            ??
+            item.today_score
+            ??
+            "--"
+        );
+
+        const todayPoints = (
+            item.today_points_text
+            ??
+            item.today_points
+            ??
+            "--"
+        );
+
+        const sevenDayPoints = (
+            item.seven_day_points_text
+            ??
+            item.seven_day_points
+            ??
+            "--"
+        );
+
+        const eventScore = (
+            item.event_score_total
+            ??
+            item.event_score_component
+            ??
+            0
+        );
+
+        const eventCount = (
+            item.event_count
+            ??
+            item.active_event_count
+            ??
+            "--"
+        );
+
+        const confidenceLevel = (
+            item.confidence_level
+            ||
+            item.confidence
+            ||
+            "medium"
+        );
+
+        const reason = (
+            item.reason
+            ||
+            item.main_reason
+            ||
+            item.confidence_message
+            ||
+            "--"
+        );
+
+        const sector = item.sector_confirmation || {};
+
+        const sectorText = sector.matched === true
+            ? `${sector.name || "--"}${sector.symbol ? "（" + sector.symbol + "）" : ""}｜确认分 ${sector.confirmation_score ?? "--"}`
+            : "行业/ETF确认不足或等待确认";
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(name)}</strong>
+                    <div class="muted-text">
+                        ${esc(item.source || "综合主线")}
+                    </div>
+                </td>
+
+                <td>
+                    <span class="badge ${decisionFinalBadgeClass(stage)}">
+                        ${esc(stage)}
+                    </span>
+                    <div class="muted-text">
+                        ${esc(action)}
+                    </div>
+                </td>
+
+                <td>
+                    <strong>${esc(decisionFinalPointText(todayPoints))}</strong>
+                    <div class="muted-text">
+                        综合 ${esc(decisionFinalNumberText(finalScore))}
+                    </div>
+                </td>
+
+                <td>
+                    ${esc(decisionFinalPointText(sevenDayPoints))}
+                    <div class="muted-text">
+                        主题 ${esc(decisionFinalNumberText(item.theme_score ?? item.today_score))}
+                    </div>
+                </td>
+
+                <td class="${decisionFinalEventClass(eventScore)}">
+                    ${esc(decisionFinalEventText(eventScore))}
+                    ｜ ${esc(eventCount)} 条
+                    <div class="muted-text">
+                        事件确认 ${esc(decisionFinalNumberText(item.event_confirmation_score))}
+                    </div>
+                </td>
+
+                <td>
+                    <span class="badge ${decisionFinalConfidenceClass(confidenceLevel)}">
+                        ${esc(decisionFinalConfidenceText(confidenceLevel))}
+                    </span>
+                    <div class="muted-text">
+                        行业确认 ${esc(decisionFinalNumberText(item.sector_confirmation_score))}
+                    </div>
+                </td>
+
+                <td>
+                    <div>${esc(reason)}</div>
+                    <div class="muted-text">
+                        ${esc(sectorText)}
+                        ｜ 风险调整 ${esc(decisionFinalNumberText(item.risk_adjustment))}
+                    </div>
+                </td>
+            </tr>
+        `;
+    });
+
+    return rows.length;
+}
+
+async function loadDecisionCenter() {
+    const data = await fetchJsonSingleFlight(
+        "/api/decision/daily?window_days=30&limit=100",
+        {
+            timeoutMs: 90000
+        }
+    );
+
+    const report = (
+        data
+        &&
+        data.decision
+        &&
+        typeof data.decision === "object"
+    )
+        ? data.decision
+        : data;
+
+    const table = document.getElementById("decisionFocusThemeTable");
+    const warningsList = document.getElementById("decisionRiskWarnings");
+
+    if (!table || !warningsList) {
+        return;
+    }
+
+    if (
+        data.ok === false
+        ||
+        !report
+        ||
+        report.ok === false
+    ) {
+        const message = data.message || report?.message || "--";
+
+        setText(
+            "decisionCenterMessage",
+            `状态：读取决策中心失败：${message}`
+        );
+
+        setText(
+            "decisionCenterSummary",
+            `最近错误：${data.detail || report?.detail || message}`
+        );
+
+        table.innerHTML = `
+            <tr>
+                <td colspan="7">
+                    读取综合主线失败：${esc(message)}
+                </td>
+            </tr>
+        `;
+
+        warningsList.innerHTML = `
+            <li>${esc(message)}</li>
+        `;
+
+        return;
+    }
+
+    const market = report.market || {};
+    const actions = report.actions || {};
+
+    const buyCandidates = Array.isArray(actions.buy_candidates)
+        ? actions.buy_candidates
+        : [];
+
+    const prepareCandidates = Array.isArray(actions.prepare_candidates)
+        ? actions.prepare_candidates
+        : [];
+
+    const reduceCandidates = Array.isArray(actions.reduce_candidates)
+        ? actions.reduce_candidates
+        : [];
+
+    const positiveRows = [
+        ...buyCandidates,
+        ...prepareCandidates
+    ];
+
+    const renderedCount = decisionUltimateRenderMainlineTable(report);
+
+    setText(
+        "decisionCenterMessage",
+        `状态：${report.message || data.message || "每日研究模拟决策单已生成"}`
+        + ` ｜ 来源：${data.from_cache ? "缓存" : "实时生成"}`
+        + ` ｜ 版本：${report.module_version || "--"}`
+        + ` ｜ 综合主线表格已写入 ${renderedCount} 条`
+    );
+
+    setText(
+        "decisionGeneratedAt",
+        `最近生成时间：${friendlyTime(report.generated_at, "--")}`
+    );
+
+    setText(
+        "decisionMarketRegime",
+        market.regime || "--"
+    );
+
+    setText(
+        "decisionRiskBudget",
+        market.risk_budget || "--"
+    );
+
+    setText(
+        "decisionExposurePct",
+        `${market.suggested_equity_exposure_pct ?? "--"}%`
+    );
+
+    setText(
+        "decisionFocusSectorCount",
+        renderedCount
+    );
+
+    setText(
+        "decisionCenterSummary",
+        report.daily_brief
+        || (
+            Array.isArray(report.summary_lines)
+                ? report.summary_lines.join(" ")
+                : ""
+        )
+        || "暂无摘要。"
+    );
+
+    setText(
+        "decisionThemeSummary",
+        renderedCount > 0
+            ? `综合主线表格已写入 ${renderedCount} 条`
+            : "综合主线表格仍为空：已尝试数组与摘要文字兜底"
+    );
+
+    if (typeof decisionFinalRenderHiddenCompatibilityTables === "function") {
+        decisionFinalRenderHiddenCompatibilityTables();
+    }
+
+    if (typeof decisionFinalRenderStockRows === "function") {
+        decisionFinalRenderStockRows(
+            "decisionPositiveTable",
+            positiveRows,
+            "当前暂无提前铺垫或模拟买入候选",
+            true
+        );
+
+        decisionFinalRenderStockRows(
+            "decisionReduceTable",
+            reduceCandidates,
+            "当前暂无降低优先级标的",
+            false
+        );
+    }
+
+    if (typeof decisionFinalRenderWarnings === "function") {
+        decisionFinalRenderWarnings(report);
+    }
+
+    if (typeof decisionFinalRenderReviewPlan === "function") {
+        decisionFinalRenderReviewPlan(report);
+    }
+}
