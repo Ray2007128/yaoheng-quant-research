@@ -7,6 +7,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from pydantic import BaseModel
 
 import datetime
+import json
 import heapq
 import hmac
 import itertools
@@ -4310,6 +4311,32 @@ def system_status():
         },
 
 
+        "decision_engine": {
+            "enabled":
+                True,
+
+            "module_version":
+                getattr(
+                    decision_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "research_mode":
+                getattr(
+                    decision_engine,
+                    "RESEARCH_MODE",
+                    "simulation_only"
+                ),
+
+            "status":
+                get_decision_engine_public_status(),
+
+            "message":
+                "每日研究模拟决策单引擎已接入；完整数据请调用 /api/decision/daily、/api/decision/latest 或 /api/decision/refresh"
+        },
+
+
         "stats":
             runtime_stats
     })
@@ -5062,10 +5089,446 @@ def historical_research_snapshot(
 # ============================================================
 # API：决策中心
 #
-# 汇总市场状态、行业轮动和个股评分。
+# 汇总市场状态、主题主线、事件评分、行业轮动和个股评分。
 # 生成每日研究模拟决策单。
 # 当前仅用于研究模拟，不涉及真实交易。
 # ============================================================
+
+def get_decision_engine_public_status():
+    latest_file = getattr(
+        decision_engine,
+        "LATEST_DECISION_FILE",
+        None
+    )
+
+    file_exists = (
+        latest_file is not None
+        and
+        latest_file.exists()
+    )
+
+    latest_generated_at = "--"
+    latest_decision_date = "--"
+    latest_ok = False
+    latest_message = "尚未生成决策单"
+
+    if file_exists:
+        try:
+            payload = json.loads(
+                latest_file.read_text(
+                    encoding=
+                        "utf-8"
+                )
+            )
+
+            latest_generated_at = payload.get(
+                "generated_at",
+                "--"
+            )
+
+            latest_decision_date = payload.get(
+                "decision_date",
+                "--"
+            )
+
+            latest_ok = bool(
+                payload.get(
+                    "ok"
+                )
+            )
+
+            latest_message = payload.get(
+                "message",
+                "已有最近一次决策单"
+            )
+
+        except Exception as exc:
+            latest_message = (
+                "最近一次决策单读取失败："
+                +
+                repr(
+                    exc
+                )
+            )
+
+    return {
+        "module_version":
+            getattr(
+                decision_engine,
+                "MODULE_VERSION",
+                "--"
+            ),
+
+        "research_mode":
+            getattr(
+                decision_engine,
+                "RESEARCH_MODE",
+                "simulation_only"
+            ),
+
+        "latest_file_exists":
+            file_exists,
+
+        "latest_file_path":
+            str(
+                latest_file
+            )
+            if latest_file is not None
+            else "--",
+
+        "latest_ok":
+            latest_ok,
+
+        "latest_generated_at":
+            latest_generated_at,
+
+        "latest_decision_date":
+            latest_decision_date,
+
+        "latest_message":
+            latest_message
+    }
+
+
+def load_latest_daily_decision():
+    latest_file = getattr(
+        decision_engine,
+        "LATEST_DECISION_FILE",
+        None
+    )
+
+    if latest_file is None:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "decision_engine 未暴露 LATEST_DECISION_FILE",
+
+            "decision":
+                None
+        }
+
+    if not latest_file.exists():
+        return {
+            "ok":
+                False,
+
+            "message":
+                "尚未生成每日研究模拟决策单",
+
+            "decision":
+                None,
+
+            "status":
+                get_decision_engine_public_status()
+        }
+
+    try:
+        payload = json.loads(
+            latest_file.read_text(
+                encoding=
+                    "utf-8"
+            )
+        )
+
+        return {
+            "ok":
+                True,
+
+            "message":
+                "最近一次每日研究模拟决策单读取成功",
+
+            "from_cache":
+                True,
+
+            "decision":
+                payload,
+
+            "status":
+                get_decision_engine_public_status()
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "最近一次每日研究模拟决策单读取失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "decision":
+                None,
+
+            "status":
+                get_decision_engine_public_status()
+        }
+
+
+def build_or_load_daily_decision(
+    window_days: int = 30,
+    limit: int = 100,
+    refresh: bool = False
+):
+    latest = (
+        load_latest_daily_decision()
+    )
+
+    decision = (
+        latest.get(
+            "decision"
+        )
+        or
+        {}
+    )
+
+    today = (
+        datetime
+        .datetime
+        .now()
+        .strftime(
+            "%Y-%m-%d"
+        )
+    )
+
+    if (
+        not refresh
+
+        and
+
+        latest.get(
+            "ok"
+        )
+
+        and
+
+        decision.get(
+            "decision_date"
+        )
+        ==
+        today
+    ):
+        latest[
+            "message"
+        ] = "今日每日研究模拟决策单已存在，直接读取缓存"
+
+        return latest
+
+    try:
+        report = (
+            decision_engine
+            .build_daily_decision_snapshot(
+                window_days=
+                    window_days,
+
+                limit=
+                    limit
+            )
+        )
+
+        return {
+            "ok":
+                bool(
+                    report.get(
+                        "ok"
+                    )
+                ),
+
+            "message":
+                report.get(
+                    "message",
+                    "每日研究模拟决策单已生成"
+                ),
+
+            "from_cache":
+                False,
+
+            "decision":
+                report,
+
+            "status":
+                get_decision_engine_public_status()
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "生成每日研究模拟决策单失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "decision":
+                None,
+
+            "status":
+                get_decision_engine_public_status()
+        }
+
+
+@app.get(
+    "/api/decision/latest"
+)
+def decision_latest():
+    return JSONResponse(
+        load_latest_daily_decision()
+    )
+
+
+@app.get(
+    "/api/decision/daily"
+)
+def decision_daily(
+    window_days: int = 30,
+    limit: int = 100,
+    refresh: bool = False
+):
+    clean_window_days = max(
+        5,
+
+        min(
+            safe_int(
+                window_days,
+                30
+            ),
+
+            365
+        )
+    )
+
+    clean_limit = max(
+        10,
+
+        min(
+            safe_int(
+                limit,
+                100
+            ),
+
+            500
+        )
+    )
+
+    return JSONResponse(
+        build_or_load_daily_decision(
+            window_days=
+                clean_window_days,
+
+            limit=
+                clean_limit,
+
+            refresh=
+                refresh
+        )
+    )
+
+
+@app.post(
+    "/api/decision/refresh"
+)
+def decision_refresh(
+    request: Request,
+    window_days: int = 30,
+    limit: int = 100
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    clean_window_days = max(
+        5,
+
+        min(
+            safe_int(
+                window_days,
+                30
+            ),
+
+            365
+        )
+    )
+
+    clean_limit = max(
+        10,
+
+        min(
+            safe_int(
+                limit,
+                100
+            ),
+
+            500
+        )
+    )
+
+    result = (
+        build_or_load_daily_decision(
+            window_days=
+                clean_window_days,
+
+            limit=
+                clean_limit,
+
+            refresh=
+                True
+        )
+    )
+
+    try:
+        overlay_result = (
+            refresh_realtime_overlay_once()
+        )
+
+    except Exception as exc:
+        overlay_result = {
+            "ok":
+                False,
+
+            "message":
+                "决策单刷新后，盘中叠加层同步刷新失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+    result[
+        "realtime_decision_overlay"
+    ] = overlay_result
+
+    return JSONResponse(
+        result
+    )
+
+
+@app.get(
+    "/api/decision/status"
+)
+def decision_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "status":
+            get_decision_engine_public_status()
+    })
+
 
 @app.get(
     "/api/decision-center/snapshot"
@@ -5074,15 +5537,56 @@ def decision_center_snapshot(
     window_days: int = 30,
     limit: int = 100
 ):
-    return JSONResponse(
-        decision_engine
-        .build_daily_decision_snapshot(
-            window_days=
+    clean_window_days = max(
+        5,
+
+        min(
+            safe_int(
                 window_days,
+                30
+            ),
+
+            365
+        )
+    )
+
+    clean_limit = max(
+        10,
+
+        min(
+            safe_int(
+                limit,
+                100
+            ),
+
+            500
+        )
+    )
+
+    legacy_result = (
+        build_or_load_daily_decision(
+            window_days=
+                clean_window_days,
 
             limit=
-                limit
+                clean_limit,
+
+            refresh=
+                True
         )
+    )
+
+    if legacy_result.get(
+        "decision"
+    ):
+        return JSONResponse(
+            legacy_result.get(
+                "decision"
+            )
+        )
+
+    return JSONResponse(
+        legacy_result
     )
 
 
