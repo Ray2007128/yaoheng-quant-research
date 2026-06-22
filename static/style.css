@@ -2123,3 +2123,242 @@ button:disabled:hover{
     }
 }
 
+/* ==========================================================
+   综合主线判断表格增强
+
+   目的：
+   1. 强化决策中心主线表格的可读性。
+   2. 不改变任何功能、不修改 DOM、不影响其他模块。
+   3. 与 decision_center.mainline_table_rows / frontend_mainline_rows
+      输出结构保持匹配。
+   ========================================================== */
+
+#decisionFocusThemeTable td:first-child{
+    min-width:
+        150px;
+
+    border-left:
+        4px solid
+        var(
+            --blue
+        );
+
+    background:
+        linear-gradient(
+            90deg,
+            rgba(
+                239,
+                246,
+                255,
+                0.82
+            ),
+            #ffffff
+        );
+}
+
+
+#decisionFocusThemeTable td:first-child strong{
+    display:
+        block;
+
+    margin-bottom:
+        4px;
+
+    color:
+        #0f172a;
+
+    font-size:
+        14px;
+
+    font-weight:
+        900;
+}
+
+
+#decisionFocusThemeTable td:nth-child(2){
+    min-width:
+        150px;
+}
+
+
+#decisionFocusThemeTable td:nth-child(3),
+#decisionFocusThemeTable td:nth-child(4),
+#decisionFocusThemeTable td:nth-child(5),
+#decisionFocusThemeTable td:nth-child(6){
+    min-width:
+        132px;
+}
+
+
+#decisionFocusThemeTable td:nth-child(7){
+    min-width:
+        340px;
+
+    color:
+        #344054;
+
+    line-height:
+        1.7;
+}
+
+
+#decisionFocusThemeTable .muted-text{
+    margin-top:
+        4px;
+
+    color:
+        #667085;
+
+    font-size:
+        12px;
+
+    line-height:
+        1.55;
+}
+
+
+#decisionFocusThemeTable .badge{
+    margin-bottom:
+        4px;
+
+    font-size:
+        12px;
+
+    font-weight:
+        850;
+}
+
+
+#decisionFocusThemeTable tr:hover td:first-child{
+    background:
+        linear-gradient(
+            90deg,
+            rgba(
+                219,
+                234,
+                254,
+                0.96
+            ),
+            #ffffff
+        );
+}
+
+
+#decisionFocusThemeTable tr td[colspan="7"]{
+    padding:
+        22px;
+
+    border-left:
+        none;
+
+    background:
+        #f8fafc;
+
+    color:
+        #667085;
+
+    text-align:
+        center;
+
+    font-weight:
+        700;
+}
+
+
+#view-decision .table-wrap::after{
+    content:
+        "横向滚动查看完整主线判断";
+
+    display:
+        none;
+
+    padding:
+        8px
+        10px;
+
+    color:
+        #667085;
+
+    background:
+        #f8fafc;
+
+    border-top:
+        1px solid
+        var(
+            --border
+        );
+
+    font-size:
+        12px;
+}
+
+
+#view-decision .decision-summary{
+    white-space:
+        normal;
+}
+
+
+#decisionCenterMessage,
+#decisionGeneratedAt{
+    line-height:
+        1.6;
+}
+
+
+#decisionFocusSectorCount{
+    color:
+        var(
+            --blue
+        );
+}
+
+
+@media(
+    max-width:
+        1000px
+){
+    #decisionFocusThemeTable td:nth-child(7){
+        min-width:
+            300px;
+    }
+
+    #view-decision .table-wrap::after{
+        display:
+            block;
+    }
+}
+
+
+@media(
+    max-width:
+        620px
+){
+    #decisionFocusThemeTable td:first-child{
+        min-width:
+            136px;
+    }
+
+    #decisionFocusThemeTable td:nth-child(2){
+        min-width:
+            132px;
+    }
+
+    #decisionFocusThemeTable td:nth-child(3),
+    #decisionFocusThemeTable td:nth-child(4),
+    #decisionFocusThemeTable td:nth-child(5),
+    #decisionFocusThemeTable td:nth-child(6){
+        min-width:
+            120px;
+    }
+
+    #decisionFocusThemeTable td:nth-child(7){
+        min-width:
+            280px;
+    }
+
+    #decisionFocusThemeTable .muted-text{
+        font-size:
+            11px;
+    }
+}
