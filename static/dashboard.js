@@ -78,6 +78,7 @@ function showView(name, element) {
     if (name === "realtime-decision") loadRealtimeDecisions();
     if (name === "portfolio") loadSimulatedPortfolio();
     if (name === "research") loadHistoricalResearch();
+    if (name === "decision" || name === "decision-center") loadDecisionCenter();
     if (name === "library") loadAlphas();
     if (name === "scanner") loadCandidates();
     if (name === "mutator") loadMutations();
@@ -2558,8 +2559,14 @@ async function loadHistoricalResearch() {
 /* ==========================================================
    加载决策中心
 
-   串联：
-   市场状态 → 行业轮动 → 个股评分 → 每日研究模拟决策单
+   新版串联：
+   市场状态 → 主题主线 → 事件评分 → 行业轮动 → 个股评分
+   → 每日研究模拟决策单
+
+   对应后端：
+   GET  /api/decision/daily
+   GET  /api/decision/latest
+   POST /api/decision/refresh
    ========================================================== */
 
 function decisionBadgeClass(value) {
@@ -2568,13 +2575,179 @@ function decisionBadgeClass(value) {
     if (value === "持有观察") return "purple";
     if (value === "减仓观察") return "amber";
     if (value === "暂时回避") return "red";
+
+    if (value === "主线确认") return "green";
+    if (value === "事件驱动升温") return "purple";
+    if (value === "提前铺垫") return "blue";
+    if (value === "观察") return "amber";
+    if (value === "回避降温") return "red";
+
     if (value === "重点铺垫") return "green";
     if (value === "继续观察") return "blue";
+
     return "purple";
+}
+
+function decisionConfidenceBadgeClass(value) {
+    const text = String(value || "").toLowerCase();
+
+    if (text === "high") return "green";
+    if (text === "medium") return "amber";
+    if (text === "low") return "red";
+
+    return "blue";
+}
+
+function decisionConfidenceText(value) {
+    const text = String(value || "").toLowerCase();
+
+    if (text === "high") return "高";
+    if (text === "medium") return "中";
+    if (text === "low") return "低";
+
+    return "未知";
 }
 
 function decisionStockScore(item) {
     return item.stock_score ?? item.composite_score ?? 0;
+}
+
+function decisionThemeName(item) {
+    return (
+        item.theme_name
+        || item.major_display_name
+        || item.sector_name
+        || item.sector_symbol
+        || "尚未映射"
+    );
+}
+
+function decisionSubthemeName(item) {
+    return (
+        item.subtheme_name
+        || item.subtheme_id
+        || "--"
+    );
+}
+
+function decisionActionReason(item) {
+    return (
+        item.add_condition
+        || item.reduce_condition
+        || item.exit_condition
+        || item.reason
+        || "--"
+    );
+}
+
+function decisionPointText(value) {
+    if (value === null || value === undefined || value === "") {
+        return "--";
+    }
+
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return String(value);
+    }
+
+    return number > 0 ? `+${number}` : String(number);
+}
+
+function decisionEventScoreText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "0.0";
+    }
+
+    const prefix = number > 0 ? "+" : "";
+
+    return `${prefix}${number.toFixed(1)}`;
+}
+
+function decisionThemeRows(report) {
+    return asArray(
+        report.focus_themes
+        || report.themes?.focus_themes
+    );
+}
+
+function decisionWatchThemeRows(report) {
+    return asArray(
+        report.theme_watchlist
+        || report.themes?.watch_themes
+    );
+}
+
+function decisionEventThemeRows(report) {
+    return asArray(
+        report.event_driven_themes
+        || report.themes?.event_driven_themes
+    );
+}
+
+function decisionRiskWarnings(report) {
+    return asArray(report.risk_warnings);
+}
+
+function decisionReviewPlanRows(report) {
+    const plan = report.review_plan || {};
+
+    return Object.entries(plan).map(([key, value]) => ({
+        key,
+        value
+    }));
+}
+
+function renderDecisionThemeRows(tableId, rows, emptyText) {
+    const table = document.getElementById(tableId);
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="7">
+                    ${esc(emptyText)}
+                </td>
+            </tr>
+        `;
+        return;
+    }
+
+    rows.forEach(item => {
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(item.major_display_name || item.name || "--")}</strong>
+                </td>
+                <td>
+                    <span class="badge ${decisionBadgeClass(item.decision)}">
+                        ${esc(item.decision || "--")}
+                    </span>
+                </td>
+                <td>
+                    <strong>${esc(decisionPointText(item.today_points))}</strong>
+                </td>
+                <td>${esc(decisionPointText(item.seven_day_points))}</td>
+                <td class="${themeEventScoreClass(item.event_score_total)}">
+                    ${esc(decisionEventScoreText(item.event_score_total))}
+                    ｜ ${esc(item.event_count ?? 0)} 条
+                </td>
+                <td>
+                    <span class="badge ${decisionConfidenceBadgeClass(item.confidence_level)}">
+                        ${esc(decisionConfidenceText(item.confidence_level))}
+                    </span>
+                </td>
+                <td>${esc(item.reason || item.confidence_message || "--")}</td>
+            </tr>
+        `;
+    });
 }
 
 function renderDecisionStockRows(
@@ -2591,7 +2764,7 @@ function renderDecisionStockRows(
     if (!rows.length) {
         table.innerHTML = `
             <tr>
-                <td colspan="${includeWeight ? 7 : 6}">
+                <td colspan="${includeWeight ? 8 : 7}">
                     ${esc(emptyText)}
                 </td>
             </tr>
@@ -2610,65 +2783,299 @@ function renderDecisionStockRows(
                 </td>
                 <td>${esc(decisionStockScore(item))}</td>
                 <td>${esc(item.alpha_score ?? item.internal_alpha_score ?? "--")}</td>
-                <td>${esc(item.sector_name || item.sector_symbol || "尚未映射")}</td>
-                <td>${esc(item.sector_score ?? "--")}</td>
+                <td>${esc(decisionThemeName(item))}</td>
+                <td>${esc(decisionSubthemeName(item))}</td>
+                <td>${esc(decisionPointText(item.theme_today_points ?? 0))}</td>
                 ${
                     includeWeight
                         ? `<td>${esc(item.suggested_simulated_weight_pct ?? 0)}%</td>`
                         : ""
                 }
             </tr>
+            <tr>
+                <td colspan="${includeWeight ? 8 : 7}" class="expr">
+                    ${esc(decisionActionReason(item))}
+                </td>
+            </tr>
         `;
+    });
+}
+
+function renderDecisionLegacySectorRows(rows) {
+    const table = document.getElementById("decisionSectorTable");
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="6">
+                    当前暂无旧版行业轮动重点方向。新版主线请查看“重点主线”区域。
+                </td>
+            </tr>
+        `;
+        return;
+    }
+
+    rows.forEach(item => {
+        table.innerHTML += `
+            <tr>
+                <td><strong>${esc(item.name || "--")}</strong></td>
+                <td>${esc(item.symbol || "--")}</td>
+                <td>${esc(item.composite_score ?? "--")}</td>
+                <td>
+                    <span class="badge ${decisionBadgeClass(item.signal)}">
+                        ${esc(item.signal || "--")}
+                    </span>
+                </td>
+                <td>${esc(item.period_return_pct ?? "--")}%</td>
+                <td>${esc(item.recent_volume_ratio ?? "--")}</td>
+            </tr>
+        `;
+    });
+}
+
+function renderDecisionThemeFallback(report) {
+    const sectorTable = document.getElementById("decisionSectorTable");
+
+    if (!sectorTable) {
+        return;
+    }
+
+    const focusThemes = decisionThemeRows(report);
+    const eventThemes = decisionEventThemeRows(report);
+    const watchThemes = decisionWatchThemeRows(report);
+
+    if (!focusThemes.length && !eventThemes.length && !watchThemes.length) {
+        renderDecisionLegacySectorRows(
+            asArray(report.focus_sectors)
+        );
+        return;
+    }
+
+    sectorTable.innerHTML = "";
+
+    const combined = [
+        ...focusThemes.map(item => ({ ...item, group_label: "重点主线" })),
+        ...eventThemes.map(item => ({ ...item, group_label: "事件驱动" })),
+        ...watchThemes.map(item => ({ ...item, group_label: "观察主线" }))
+    ];
+
+    const seen = new Set();
+
+    combined.forEach(item => {
+        const key = item.major_theme_id || item.major_display_name || item.name;
+
+        if (seen.has(key)) {
+            return;
+        }
+
+        seen.add(key);
+
+        sectorTable.innerHTML += `
+            <tr>
+                <td><strong>${esc(item.major_display_name || item.name || "--")}</strong></td>
+                <td>${esc(item.group_label || "--")}</td>
+                <td>
+                    <span class="badge ${decisionBadgeClass(item.decision)}">
+                        ${esc(item.decision || "--")}
+                    </span>
+                </td>
+                <td>
+                    今日 ${esc(decisionPointText(item.today_points))}
+                    ｜ 7天 ${esc(decisionPointText(item.seven_day_points))}
+                </td>
+                <td class="${themeEventScoreClass(item.event_score_total)}">
+                    ${esc(decisionEventScoreText(item.event_score_total))}
+                    ｜ ${esc(item.event_count ?? 0)} 条
+                </td>
+                <td>${esc(item.reason || item.confidence_message || "--")}</td>
+            </tr>
+        `;
+    });
+}
+
+function renderDecisionOptionalThemeTables(report) {
+    renderDecisionThemeRows(
+        "decisionFocusThemeTable",
+        decisionThemeRows(report),
+        "当前暂无确认级别较高的重点主线"
+    );
+
+    renderDecisionThemeRows(
+        "decisionEventThemeTable",
+        decisionEventThemeRows(report),
+        "当前暂无事件驱动方向"
+    );
+
+    renderDecisionThemeRows(
+        "decisionWatchThemeTable",
+        decisionWatchThemeRows(report),
+        "当前暂无观察主线"
+    );
+}
+
+function renderDecisionReviewPlan(report) {
+    const target = document.getElementById("decisionReviewPlan");
+
+    if (!target) {
+        return;
+    }
+
+    const rows = decisionReviewPlanRows(report);
+
+    target.innerHTML = "";
+
+    if (!rows.length) {
+        target.innerHTML = `
+            <li>
+                暂无复盘计划。
+            </li>
+        `;
+        return;
+    }
+
+    rows.forEach(item => {
+        target.innerHTML += `
+            <li>
+                <strong>${esc(item.key)}</strong>：${esc(item.value)}
+            </li>
+        `;
+    });
+}
+
+function renderDecisionWarnings(report) {
+    const warningsList = document.getElementById("decisionRiskWarnings");
+
+    if (!warningsList) {
+        return;
+    }
+
+    const warnings = decisionRiskWarnings(report);
+
+    warningsList.innerHTML = "";
+
+    if (!warnings.length) {
+        warningsList.innerHTML = `
+            <li>
+                当前暂无额外风险提示。
+            </li>
+        `;
+        return;
+    }
+
+    warnings.forEach(item => {
+        warningsList.innerHTML += `
+            <li>
+                ${esc(item)}
+            </li>
+        `;
+    });
+}
+
+async function refreshDecisionCenterNow() {
+    await runAdminAction("/api/decision/refresh", async () => {
+        const data = await fetchAdminJson(
+            "/api/decision/refresh",
+            {
+                method: "POST",
+                timeoutMs: 90000
+            }
+        );
+
+        alert(data.message || "每日研究模拟决策单刷新请求已完成");
+
+        await Promise.all([
+            loadDecisionCenter(),
+            loadRealtimeDecisions(),
+            loadSimulatedPortfolio(),
+            loadSystemStatus()
+        ]);
+
+        return data;
+    });
+}
+
+function bindDecisionCenterButtons() {
+    const bindings = [
+        ["decisionRefreshButton", refreshDecisionCenterNow],
+        ["dailyDecisionRefreshButton", refreshDecisionCenterNow],
+        ["decisionCenterRefreshButton", refreshDecisionCenterNow]
+    ];
+
+    bindings.forEach(([id, handler]) => {
+        const button = document.getElementById(id);
+
+        if (!button) {
+            return;
+        }
+
+        if (button.dataset.decisionBound === "true") {
+            return;
+        }
+
+        button.addEventListener("click", handler);
+        button.dataset.decisionBound = "true";
     });
 }
 
 async function loadDecisionCenter() {
     const data = await fetchJsonSingleFlight(
-        "/api/decision-center/snapshot?window_days=30&limit=100",
+        "/api/decision/daily?window_days=30&limit=100",
         {
-            timeoutMs: 45000
+            timeoutMs: 90000
         }
     );
 
     const sectorTable = document.getElementById("decisionSectorTable");
     const warningsList = document.getElementById("decisionRiskWarnings");
 
-    if (!sectorTable || !warningsList) return;
+    if (!sectorTable || !warningsList) {
+        return;
+    }
 
     sectorTable.innerHTML = "";
     warningsList.innerHTML = "";
 
-    if (data.ok === false) {
+    const report = data.decision || data;
+
+    if (data.ok === false || !report || report.ok === false) {
+        const message = data.message || report?.message || "--";
+
         setText(
             "decisionCenterMessage",
-            `状态：读取决策中心失败：${data.message || "--"}`
+            `状态：读取决策中心失败：${message}`
         );
 
         setText(
             "decisionCenterSummary",
-            `最近错误：${data.detail || data.message || "--"}`
+            `最近错误：${data.detail || report?.detail || message}`
         );
 
         sectorTable.innerHTML = `
             <tr>
                 <td colspan="6">
-                    读取决策中心失败：${esc(data.message || "--")}
+                    读取决策中心失败：${esc(message)}
                 </td>
             </tr>
         `;
 
         warningsList.innerHTML = `
             <li>
-                ${esc(data.message || "读取失败")}
+                ${esc(message)}
             </li>
         `;
 
         return;
     }
 
-    const market = data.market || {};
-    const focusSectors = asArray(data.focus_sectors);
-    const actions = data.actions || {};
+    const market = report.market || {};
+    const focusSectors = asArray(report.focus_sectors);
+    const actions = report.actions || {};
 
     const buyCandidates = asArray(actions.buy_candidates);
     const prepareCandidates = asArray(actions.prepare_candidates);
@@ -2679,14 +3086,19 @@ async function loadDecisionCenter() {
         ...prepareCandidates
     ];
 
+    const focusThemes = decisionThemeRows(report);
+    const eventThemes = decisionEventThemeRows(report);
+    const watchThemes = decisionWatchThemeRows(report);
+
     setText(
         "decisionCenterMessage",
-        `状态：${data.message || "每日研究模拟决策单已生成"}`
+        `状态：${report.message || data.message || "每日研究模拟决策单已生成"}`
+        + ` ｜ 来源：${data.from_cache ? "缓存" : "实时生成"}`
     );
 
     setText(
         "decisionGeneratedAt",
-        `最近生成时间：${data.generated_at || "--"}`
+        `最近生成时间：${friendlyTime(report.generated_at, "--")}`
     );
 
     setText(
@@ -2706,42 +3118,23 @@ async function loadDecisionCenter() {
 
     setText(
         "decisionFocusSectorCount",
-        focusSectors.length
+        focusThemes.length || focusSectors.length
     );
 
     setText(
         "decisionCenterSummary",
-        asArray(data.summary_lines).join(" ")
-        ||
-        "暂无摘要。"
+        report.daily_brief
+        || asArray(report.summary_lines).join(" ")
+        || "暂无摘要。"
     );
 
-    if (!focusSectors.length) {
-        sectorTable.innerHTML = `
-            <tr>
-                <td colspan="6">
-                    当前暂无重点行业方向
-                </td>
-            </tr>
-        `;
-    }
+    setText(
+        "decisionThemeSummary",
+        `重点主线 ${focusThemes.length} 个 ｜ 事件驱动 ${eventThemes.length} 个 ｜ 观察主线 ${watchThemes.length} 个`
+    );
 
-    focusSectors.forEach(item => {
-        sectorTable.innerHTML += `
-            <tr>
-                <td><strong>${esc(item.name || "--")}</strong></td>
-                <td>${esc(item.symbol || "--")}</td>
-                <td>${esc(item.composite_score ?? "--")}</td>
-                <td>
-                    <span class="badge ${decisionBadgeClass(item.signal)}">
-                        ${esc(item.signal || "--")}
-                    </span>
-                </td>
-                <td>${esc(item.period_return_pct ?? "--")}%</td>
-                <td>${esc(item.recent_volume_ratio ?? "--")}</td>
-            </tr>
-        `;
-    });
+    renderDecisionThemeFallback(report);
+    renderDecisionOptionalThemeTables(report);
 
     renderDecisionStockRows(
         "decisionPositiveTable",
@@ -2757,24 +3150,10 @@ async function loadDecisionCenter() {
         false
     );
 
-    const warnings = asArray(data.risk_warnings);
-
-    if (!warnings.length) {
-        warningsList.innerHTML = `
-            <li>
-                当前暂无额外风险提示。
-            </li>
-        `;
-    }
-
-    warnings.forEach(item => {
-        warningsList.innerHTML += `
-            <li>
-                ${esc(item)}
-            </li>
-        `;
-    });
+    renderDecisionWarnings(report);
+    renderDecisionReviewPlan(report);
 }
+
 
 
 /* ==========================================================
@@ -4266,6 +4645,7 @@ function scheduleSafeInterval(task, intervalMs) {
 
 window.addEventListener("DOMContentLoaded", () => {
     bindSimulatedPortfolioButtons();
+    bindDecisionCenterButtons();
 
     initializeDashboard().catch(error => {
         console.error("Dashboard 初始化异常：", error);
@@ -4284,6 +4664,7 @@ window.addEventListener("DOMContentLoaded", () => {
     scheduleSafeInterval(loadSignalStoreStatus, 15000);
     scheduleSafeInterval(loadRecentSignalHistory, 60000);
     scheduleSafeInterval(loadStorageStatus, 120000);
+    scheduleSafeInterval(loadDecisionCenter, 60000);
 });
 
 /* ==========================================================
