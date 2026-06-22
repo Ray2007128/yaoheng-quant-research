@@ -37,7 +37,7 @@ except Exception:
 # ============================================================
 
 
-MODULE_VERSION = "2.0.0"
+MODULE_VERSION = "2.1.0"
 RESEARCH_MODE = "simulation_only"
 
 
@@ -93,6 +93,15 @@ MAX_AVOID_CANDIDATES = 20
 MAX_THEME_SYMBOLS = 12
 
 MAX_MAINLINE_SYMBOL_POOL = 80
+
+MAX_MAINLINE_DECISIONS = 10
+
+MAX_MAINLINE_FOCUS = 6
+
+MAX_MAINLINE_WATCH = 8
+
+SECTOR_CONFIRMATION_MISSING_SCORE = 50.0
+
 
 MAX_SINGLE_STOCK_WEIGHT_PCT = 8.0
 
@@ -876,6 +885,1365 @@ def build_theme_decisions(
         "event_driven_themes":
             event_driven_themes
     }
+
+
+
+# ============================================================
+# 综合主线判断
+#
+# 说明：
+# - 不再让“新版主题主线”和“旧版行业轮动”割裂展示。
+# - 这里把主题强度、事件分、行情确认、行业/ETF确认、
+#   市场状态风险约束合并成统一的 mainline_decisions。
+# - 旧版 sector_rotation 不再作为单独结论，而是作为
+#   行业/ETF确认项参与综合评分。
+# ============================================================
+
+def normalize_text_key(
+    value
+):
+    return str(
+        value
+        or
+        ""
+    ).strip().lower()
+
+
+def split_name_tokens(
+    value
+):
+    text = normalize_text_key(
+        value
+    )
+
+    separators = [
+        "/",
+        "／",
+        "-",
+        "_",
+        " ",
+        "、",
+        ",",
+        "，",
+        "|",
+        "｜"
+    ]
+
+    for item in separators:
+        text = text.replace(
+            item,
+            " "
+        )
+
+    tokens = []
+
+    for token in text.split():
+        clean = token.strip()
+
+        if not clean:
+            continue
+
+        if len(
+            clean
+        ) <= 1:
+            continue
+
+        tokens.append(
+            clean
+        )
+
+    return set(
+        tokens
+    )
+
+
+def collect_theme_symbols(
+    theme_row
+):
+    symbols = []
+
+    for subtheme in as_list(
+        theme_row.get(
+            "top_subthemes"
+        )
+    ):
+        symbols.extend(
+            as_list(
+                subtheme.get(
+                    "symbols"
+                )
+            )
+        )
+
+        symbols.extend(
+            as_list(
+                subtheme.get(
+                    "top_symbols"
+                )
+            )
+        )
+
+    return unique_list(
+        symbols
+    )
+
+
+def sector_name_from_row(
+    row
+):
+    return (
+        row.get(
+            "name"
+        )
+        or
+        row.get(
+            "sector_name"
+        )
+        or
+        row.get(
+            "theme_name"
+        )
+        or
+        row.get(
+            "symbol"
+        )
+        or
+        "--"
+    )
+
+
+def sector_symbol_from_row(
+    row
+):
+    return normalize_symbol(
+        row.get(
+            "symbol"
+        )
+        or
+        row.get(
+            "etf"
+        )
+        or
+        row.get(
+            "ticker"
+        )
+    )
+
+
+def sector_score_from_row(
+    row
+):
+    raw_score = safe_float(
+        row.get(
+            "composite_score",
+
+            row.get(
+                "score",
+
+                row.get(
+                    "rotation_score",
+                    SECTOR_CONFIRMATION_MISSING_SCORE
+                )
+            )
+        ),
+        SECTOR_CONFIRMATION_MISSING_SCORE
+    )
+
+    if raw_score <= 10:
+        raw_score = (
+            raw_score
+            *
+            10.0
+        )
+
+    return clamp(
+        raw_score,
+        0.0,
+        100.0
+    )
+
+
+def collect_sector_confirmation_rows(
+    rotation_snapshot
+):
+    candidates = []
+
+    possible_keys = [
+        "focus_sectors",
+        "ranked_sectors",
+        "sectors",
+        "rows",
+        "items",
+        "sector_rows"
+    ]
+
+    for key in possible_keys:
+        for row in as_list(
+            rotation_snapshot.get(
+                key
+            )
+        ):
+            if isinstance(
+                row,
+                dict
+            ):
+                candidates.append(
+                    row
+                )
+
+    summary = rotation_snapshot.get(
+        "summary",
+        {}
+    )
+
+    if isinstance(
+        summary,
+        dict
+    ):
+        for key in possible_keys:
+            for row in as_list(
+                summary.get(
+                    key
+                )
+            ):
+                if isinstance(
+                    row,
+                    dict
+                ):
+                    candidates.append(
+                        row
+                    )
+
+    output = []
+
+    seen = set()
+
+    for row in candidates:
+        name = sector_name_from_row(
+            row
+        )
+
+        symbol = sector_symbol_from_row(
+            row
+        )
+
+        key = (
+            normalize_text_key(
+                name
+            ),
+            symbol
+        )
+
+        if key in seen:
+            continue
+
+        seen.add(
+            key
+        )
+
+        score = sector_score_from_row(
+            row
+        )
+
+        output.append(
+            {
+                "name":
+                    name,
+
+                "symbol":
+                    symbol,
+
+                "confirmation_score":
+                    round_number(
+                        score
+                    ),
+
+                "signal":
+                    row.get(
+                        "signal",
+                        row.get(
+                            "direction",
+                            "--"
+                        )
+                    ),
+
+                "return_pct":
+                    round_number(
+                        row.get(
+                            "return_pct",
+                            row.get(
+                                "period_return_pct",
+                                row.get(
+                                    "change_pct",
+                                    0.0
+                                )
+                            )
+                        )
+                    ),
+
+                "volume_ratio":
+                    round_number(
+                        row.get(
+                            "volume_ratio",
+                            row.get(
+                                "relative_volume",
+                                0.0
+                            )
+                        )
+                    ),
+
+                "raw":
+                    row
+            }
+        )
+
+    output.sort(
+        key=lambda item: safe_float(
+            item.get(
+                "confirmation_score"
+            )
+        ),
+        reverse=True
+    )
+
+    return output
+
+
+def match_sector_confirmation(
+    theme_row,
+    sector_rows
+):
+    theme_name = (
+        theme_row.get(
+            "major_display_name"
+        )
+        or
+        theme_row.get(
+            "name"
+        )
+        or
+        ""
+    )
+
+    theme_tokens = split_name_tokens(
+        theme_name
+    )
+
+    theme_symbols = set(
+        collect_theme_symbols(
+            theme_row
+        )
+    )
+
+    best = None
+
+    best_score = -1.0
+
+    for sector in sector_rows:
+        sector_name = sector.get(
+            "name",
+            ""
+        )
+
+        sector_symbol = sector.get(
+            "symbol",
+            ""
+        )
+
+        sector_tokens = split_name_tokens(
+            sector_name
+        )
+
+        overlap = len(
+            theme_tokens
+            &
+            sector_tokens
+        )
+
+        symbol_hit = (
+            1
+            if sector_symbol
+            and sector_symbol in theme_symbols
+            else 0
+        )
+
+        score = (
+            overlap
+            *
+            10
+            +
+            symbol_hit
+            *
+            20
+        )
+
+        if score > best_score:
+            best_score = score
+            best = sector
+
+    if best is None or best_score <= 0:
+        return {
+            "matched":
+                False,
+
+            "name":
+                "--",
+
+            "symbol":
+                "--",
+
+            "confirmation_score":
+                SECTOR_CONFIRMATION_MISSING_SCORE,
+
+            "signal":
+                "行业/ETF确认不足",
+
+            "return_pct":
+                0.0,
+
+            "volume_ratio":
+                0.0
+        }
+
+    return {
+        "matched":
+            True,
+
+        "name":
+            best.get(
+                "name",
+                "--"
+            ),
+
+        "symbol":
+            best.get(
+                "symbol",
+                "--"
+            ),
+
+        "confirmation_score":
+            safe_float(
+                best.get(
+                    "confirmation_score"
+                ),
+                SECTOR_CONFIRMATION_MISSING_SCORE
+            ),
+
+        "signal":
+            best.get(
+                "signal",
+                "--"
+            ),
+
+        "return_pct":
+            best.get(
+                "return_pct",
+                0.0
+            ),
+
+        "volume_ratio":
+            best.get(
+                "volume_ratio",
+                0.0
+            )
+    }
+
+
+def market_confirmation_score_from_theme(
+    theme_row
+):
+    today_score = safe_float(
+        theme_row.get(
+            "today_score"
+        )
+    )
+
+    today_points = safe_int(
+        theme_row.get(
+            "today_points"
+        )
+    )
+
+    observed_subtheme_count = safe_int(
+        theme_row.get(
+            "observed_subtheme_count"
+        )
+    )
+
+    subtheme_count = max(
+        1,
+        safe_int(
+            theme_row.get(
+                "subtheme_count"
+            ),
+            1
+        )
+    )
+
+    coverage_bonus = clamp(
+        (
+            observed_subtheme_count
+            /
+            subtheme_count
+        )
+        *
+        12.0,
+        0.0,
+        12.0
+    )
+
+    if today_score > 0:
+        base = today_score
+    else:
+        base = (
+            50.0
+            +
+            today_points
+            *
+            8.0
+        )
+
+    return clamp(
+        base
+        +
+        coverage_bonus,
+        0.0,
+        100.0
+    )
+
+
+def event_confirmation_score_from_theme(
+    theme_row
+):
+    event_score = safe_float(
+        theme_row.get(
+            "event_score_total"
+        )
+    )
+
+    event_count = safe_int(
+        theme_row.get(
+            "event_count"
+        )
+    )
+
+    return clamp(
+        50.0
+        +
+        max(
+            -20.0,
+            min(
+                20.0,
+                event_score
+            )
+        )
+        *
+        1.6
+        +
+        min(
+            10.0,
+            event_count
+            *
+            1.5
+        ),
+        0.0,
+        100.0
+    )
+
+
+def confidence_score_from_theme(
+    theme_row
+):
+    level = str(
+        theme_row.get(
+            "confidence_level",
+            "medium"
+        )
+    ).lower()
+
+    if level == "high":
+        return 88.0
+
+    if level == "medium":
+        return 72.0
+
+    if level == "low":
+        return 52.0
+
+    return 62.0
+
+
+def risk_adjustment_from_market(
+    regime_snapshot
+):
+    regime = str(
+        regime_snapshot.get(
+            "regime",
+            ""
+        )
+    )
+
+    exposure_pct = safe_float(
+        regime_snapshot.get(
+            "suggested_equity_exposure_pct",
+            40.0
+        )
+    )
+
+    adjustment = 0.0
+
+    if "高波" in regime:
+        adjustment -= 12.0
+
+    if "防御" in regime:
+        adjustment -= 16.0
+
+    if "衰退" in regime:
+        adjustment -= 14.0
+
+    if exposure_pct <= 25:
+        adjustment -= 8.0
+
+    elif exposure_pct <= 35:
+        adjustment -= 4.0
+
+    elif exposure_pct >= 65:
+        adjustment += 4.0
+
+    return adjustment
+
+
+def mainline_stage_label(
+    final_score,
+    market_confirmation_score,
+    event_confirmation_score,
+    sector_confirmation
+):
+    sector_matched = bool(
+        sector_confirmation.get(
+            "matched"
+        )
+    )
+
+    if (
+        final_score >= 82
+        and
+        market_confirmation_score >= 70
+        and
+        event_confirmation_score >= 65
+    ):
+        if sector_matched:
+            return "主线确认"
+
+        return "主线升温，等待ETF确认"
+
+    if (
+        final_score >= 72
+    ):
+        return "事件与行情共振"
+
+    if (
+        final_score >= 62
+    ):
+        return "提前观察"
+
+    if (
+        final_score >= 50
+    ):
+        return "中性观察"
+
+    return "降温回避"
+
+
+def mainline_action_label(
+    stage,
+    regime_snapshot
+):
+    regime = str(
+        regime_snapshot.get(
+            "regime",
+            ""
+        )
+    )
+
+    if stage == "主线确认":
+        if "高波" in regime or "防御" in regime:
+            return "确认主线但控制模拟仓位"
+
+        return "可作为模拟配置核心"
+
+    if stage == "主线升温，等待ETF确认":
+        return "观察龙头与ETF确认"
+
+    if stage == "事件与行情共振":
+        return "小仓位模拟或等待回撤"
+
+    if stage == "提前观察":
+        return "加入观察池"
+
+    if stage == "中性观察":
+        return "继续跟踪"
+
+    return "暂时回避"
+
+
+def build_mainline_reason(
+    theme_row,
+    sector_confirmation,
+    final_score,
+    stage,
+    action
+):
+    name = theme_row.get(
+        "major_display_name",
+        theme_row.get(
+            "name",
+            "--"
+        )
+    )
+
+    today_text_value = theme_row.get(
+        "today_points_text",
+        str(
+            theme_row.get(
+                "today_points",
+                "--"
+            )
+        )
+    )
+
+    seven_day_text_value = theme_row.get(
+        "seven_day_points_text",
+        str(
+            theme_row.get(
+                "seven_day_points",
+                "--"
+            )
+        )
+    )
+
+    event_score = theme_row.get(
+        "event_score_total",
+        0
+    )
+
+    if sector_confirmation.get(
+        "matched"
+    ):
+        sector_text = (
+            f"行业/ETF确认来自 {sector_confirmation.get('name', '--')}"
+            f"（{sector_confirmation.get('symbol', '--')}）"
+        )
+    else:
+        sector_text = "行业/ETF确认不足"
+
+    return (
+        f"{name} 今日点数 {today_text_value}，7天点数 {seven_day_text_value}，"
+        f"事件分 {event_score}，{sector_text}；"
+        f"综合分 {round_number(final_score)}，判断为“{stage}”，动作建议为“{action}”。"
+    )
+
+
+def build_unified_mainline_decisions(
+    theme_decisions,
+    rotation_snapshot,
+    regime_snapshot
+):
+    sector_rows = collect_sector_confirmation_rows(
+        rotation_snapshot
+    )
+
+    theme_rows = as_list(
+        theme_decisions.get(
+            "all_themes"
+        )
+    )
+
+    output = []
+
+    used_sector_keys = set()
+
+    risk_adjustment = risk_adjustment_from_market(
+        regime_snapshot
+    )
+
+    for theme_row in theme_rows:
+        sector_confirmation = match_sector_confirmation(
+            theme_row,
+            sector_rows
+        )
+
+        if sector_confirmation.get(
+            "matched"
+        ):
+            used_sector_keys.add(
+                (
+                    normalize_text_key(
+                        sector_confirmation.get(
+                            "name"
+                        )
+                    ),
+                    normalize_symbol(
+                        sector_confirmation.get(
+                            "symbol"
+                        )
+                    )
+                )
+            )
+
+        theme_score = safe_float(
+            theme_row.get(
+                "mainline_score",
+                theme_row.get(
+                    "priority_score",
+                    50.0
+                )
+            ),
+            50.0
+        )
+
+        market_confirmation_score = market_confirmation_score_from_theme(
+            theme_row
+        )
+
+        event_confirmation_score = event_confirmation_score_from_theme(
+            theme_row
+        )
+
+        sector_confirmation_score = safe_float(
+            sector_confirmation.get(
+                "confirmation_score"
+            ),
+            SECTOR_CONFIRMATION_MISSING_SCORE
+        )
+
+        confidence_score = confidence_score_from_theme(
+            theme_row
+        )
+
+        final_score = clamp(
+            theme_score
+            *
+            0.30
+            +
+            market_confirmation_score
+            *
+            0.24
+            +
+            event_confirmation_score
+            *
+            0.20
+            +
+            sector_confirmation_score
+            *
+            0.14
+            +
+            confidence_score
+            *
+            0.12
+            +
+            risk_adjustment,
+            0.0,
+            100.0
+        )
+
+        stage = mainline_stage_label(
+            final_score,
+            market_confirmation_score,
+            event_confirmation_score,
+            sector_confirmation
+        )
+
+        action = mainline_action_label(
+            stage,
+            regime_snapshot
+        )
+
+        output.append(
+            {
+                "name":
+                    theme_row.get(
+                        "major_display_name",
+                        theme_row.get(
+                            "name",
+                            "--"
+                        )
+                    ),
+
+                "major_theme_id":
+                    theme_row.get(
+                        "major_theme_id"
+                    ),
+
+                "source":
+                    "theme_strength + event_score + market_signal + sector_rotation",
+
+                "final_score":
+                    round_number(
+                        final_score
+                    ),
+
+                "theme_score":
+                    round_number(
+                        theme_score
+                    ),
+
+                "market_confirmation_score":
+                    round_number(
+                        market_confirmation_score
+                    ),
+
+                "event_confirmation_score":
+                    round_number(
+                        event_confirmation_score
+                    ),
+
+                "sector_confirmation_score":
+                    round_number(
+                        sector_confirmation_score
+                    ),
+
+                "confidence_score":
+                    round_number(
+                        confidence_score
+                    ),
+
+                "risk_adjustment":
+                    round_number(
+                        risk_adjustment
+                    ),
+
+                "today_points":
+                    theme_row.get(
+                        "today_points",
+                        0
+                    ),
+
+                "today_points_text":
+                    theme_row.get(
+                        "today_points_text",
+                        "--"
+                    ),
+
+                "seven_day_points":
+                    theme_row.get(
+                        "seven_day_points",
+                        0
+                    ),
+
+                "seven_day_points_text":
+                    theme_row.get(
+                        "seven_day_points_text",
+                        "--"
+                    ),
+
+                "event_score_total":
+                    theme_row.get(
+                        "event_score_total",
+                        0.0
+                    ),
+
+                "event_count":
+                    theme_row.get(
+                        "event_count",
+                        0
+                    ),
+
+                "confidence_level":
+                    theme_row.get(
+                        "confidence_level",
+                        "medium"
+                    ),
+
+                "sector_confirmation":
+                    sector_confirmation,
+
+                "stage":
+                    stage,
+
+                "decision_label":
+                    stage,
+
+                "action":
+                    action,
+
+                "reason":
+                    build_mainline_reason(
+                        theme_row,
+                        sector_confirmation,
+                        final_score,
+                        stage,
+                        action
+                    ),
+
+                "top_subthemes":
+                    theme_row.get(
+                        "top_subthemes",
+                        []
+                    ),
+
+                "top_events":
+                    theme_row.get(
+                        "top_events",
+                        []
+                    )
+            }
+        )
+
+    for sector in sector_rows:
+        sector_key = (
+            normalize_text_key(
+                sector.get(
+                    "name"
+                )
+            ),
+            normalize_symbol(
+                sector.get(
+                    "symbol"
+                )
+            )
+        )
+
+        if sector_key in used_sector_keys:
+            continue
+
+        sector_score = safe_float(
+            sector.get(
+                "confirmation_score"
+            ),
+            SECTOR_CONFIRMATION_MISSING_SCORE
+        )
+
+        final_score = clamp(
+            sector_score
+            *
+            0.60
+            +
+            50.0
+            *
+            0.28
+            +
+            62.0
+            *
+            0.12
+            +
+            risk_adjustment,
+            0.0,
+            100.0
+        )
+
+        if final_score >= 70:
+            stage = "行业轮动确认，等待主题映射"
+        elif final_score >= 55:
+            stage = "行业轮动观察"
+        else:
+            stage = "行业轮动偏弱"
+
+        action = mainline_action_label(
+            stage,
+            regime_snapshot
+        )
+
+        output.append(
+            {
+                "name":
+                    sector.get(
+                        "name",
+                        "--"
+                    ),
+
+                "major_theme_id":
+                    None,
+
+                "source":
+                    "sector_rotation_only",
+
+                "final_score":
+                    round_number(
+                        final_score
+                    ),
+
+                "theme_score":
+                    50.0,
+
+                "market_confirmation_score":
+                    50.0,
+
+                "event_confirmation_score":
+                    50.0,
+
+                "sector_confirmation_score":
+                    round_number(
+                        sector_score
+                    ),
+
+                "confidence_score":
+                    62.0,
+
+                "risk_adjustment":
+                    round_number(
+                        risk_adjustment
+                    ),
+
+                "today_points":
+                    0,
+
+                "today_points_text":
+                    "0",
+
+                "seven_day_points":
+                    0,
+
+                "seven_day_points_text":
+                    "0",
+
+                "event_score_total":
+                    0.0,
+
+                "event_count":
+                    0,
+
+                "confidence_level":
+                    "medium",
+
+                "sector_confirmation":
+                    {
+                        "matched":
+                            True,
+
+                        "name":
+                            sector.get(
+                                "name",
+                                "--"
+                            ),
+
+                        "symbol":
+                            sector.get(
+                                "symbol",
+                                "--"
+                            ),
+
+                        "confirmation_score":
+                            sector_score,
+
+                        "signal":
+                            sector.get(
+                                "signal",
+                                "--"
+                            ),
+
+                        "return_pct":
+                            sector.get(
+                                "return_pct",
+                                0.0
+                            ),
+
+                        "volume_ratio":
+                            sector.get(
+                                "volume_ratio",
+                                0.0
+                            )
+                    },
+
+                "stage":
+                    stage,
+
+                "decision_label":
+                    stage,
+
+                "action":
+                    action,
+
+                "reason":
+                    (
+                        f"{sector.get('name', '--')} 来自行业/ETF轮动确认，"
+                        f"行业确认分 {round_number(sector_score)}，"
+                        f"综合分 {round_number(final_score)}，"
+                        "但尚未完成主题与细分产业链映射。"
+                    ),
+
+                "top_subthemes":
+                    [],
+
+                "top_events":
+                    []
+            }
+        )
+
+    output.sort(
+        key=lambda item: safe_float(
+            item.get(
+                "final_score"
+            )
+        ),
+        reverse=True
+    )
+
+    return output[
+        :
+        MAX_MAINLINE_DECISIONS
+    ]
+
+
+def split_mainline_decision_groups(
+    mainline_decisions
+):
+    focus = [
+        item
+        for item in mainline_decisions
+        if safe_float(
+            item.get(
+                "final_score"
+            )
+        ) >= 72
+    ][
+        :
+        MAX_MAINLINE_FOCUS
+    ]
+
+    watch = [
+        item
+        for item in mainline_decisions
+        if 55
+        <=
+        safe_float(
+            item.get(
+                "final_score"
+            )
+        )
+        <
+        72
+    ][
+        :
+        MAX_MAINLINE_WATCH
+    ]
+
+    avoid = [
+        item
+        for item in mainline_decisions
+        if safe_float(
+            item.get(
+                "final_score"
+            )
+        )
+        <
+        55
+    ]
+
+    return {
+        "focus":
+            focus,
+
+        "watch":
+            watch,
+
+        "avoid":
+            avoid
+    }
+
+
+def build_mainline_summary(
+    mainline_decisions
+):
+    if not mainline_decisions:
+        return (
+            "综合主线判断暂未形成有效方向，当前以市场状态和风控约束为主。"
+        )
+
+    focus = [
+        item
+        for item in mainline_decisions
+        if safe_float(
+            item.get(
+                "final_score"
+            )
+        ) >= 72
+    ]
+
+    if not focus:
+        focus = mainline_decisions[
+            :
+            3
+        ]
+
+    names = []
+
+    for item in focus[
+        :
+        4
+    ]:
+        names.append(
+            f"{item.get('name', '--')}（综合分 {item.get('final_score', '--')}，{item.get('stage', '--')}）"
+        )
+
+    return (
+        "综合主线判断："
+        +
+        "、".join(
+            names
+        )
+        +
+        "。"
+    )
+
+
+def build_daily_brief_from_mainlines(
+    regime_snapshot,
+    mainline_decisions,
+    buy_candidates,
+    prepare_candidates
+):
+    regime = regime_snapshot.get(
+        "regime",
+        "观望"
+    )
+
+    focus = [
+        item
+        for item in mainline_decisions
+        if safe_float(
+            item.get(
+                "final_score"
+            )
+        ) >= 72
+    ]
+
+    if focus:
+        mainline_text = "、".join(
+            item.get(
+                "name",
+                "--"
+            )
+            for item in focus[
+                :
+                3
+            ]
+        )
+    elif mainline_decisions:
+        mainline_text = (
+            "观察 "
+            +
+            "、".join(
+                item.get(
+                    "name",
+                    "--"
+                )
+                for item in mainline_decisions[
+                    :
+                    3
+                ]
+            )
+        )
+    else:
+        mainline_text = "暂无明确主线"
+
+    return (
+        f"今日市场状态为 {regime}；"
+        f"综合主线：{mainline_text}；"
+        f"模拟买入候选 {len(buy_candidates)} 个，"
+        f"提前铺垫 {len(prepare_candidates)} 个。"
+    )
+
 
 
 def collect_theme_symbol_pool(
@@ -2058,17 +3426,23 @@ def build_daily_decision_snapshot(
         theme_decisions
     )
 
+    mainline_decisions = build_unified_mainline_decisions(
+        theme_decisions,
+        rotation_snapshot,
+        regime_snapshot
+    )
+
+    mainline_groups = split_mainline_decision_groups(
+        mainline_decisions
+    )
+
     summary_lines = [
         build_market_summary(
             regime_snapshot
         ),
 
-        build_focus_theme_summary(
-            focus_themes
-        ),
-
-        build_focus_sector_summary(
-            focus_sectors
+        build_mainline_summary(
+            mainline_decisions
         ),
 
         build_action_summary(
@@ -2089,9 +3463,9 @@ def build_daily_decision_snapshot(
         )
     ]
 
-    daily_brief = build_daily_brief(
+    daily_brief = build_daily_brief_from_mainlines(
         regime_snapshot,
-        focus_themes,
+        mainline_decisions,
         actions.get(
             "buy_candidates",
             []
@@ -2218,8 +3592,20 @@ def build_daily_decision_snapshot(
                 theme_decisions.get(
                     "all_themes",
                     []
-                )
+                ),
+
+            "mainline_decisions":
+                mainline_decisions,
+
+            "mainline_groups":
+                mainline_groups
         },
+
+        "mainline_decisions":
+            mainline_decisions,
+
+        "mainline_groups":
+            mainline_groups,
 
         "focus_themes":
             theme_decisions.get(
@@ -2294,7 +3680,7 @@ def build_daily_decision_snapshot(
         "notes": [
             "当前所有结论均为研究模拟，不构成投资建议。",
             "模拟仓位仅用于组合构建测试，不能用于真实下单。",
-            "主题主线来自 theme_strength_engine.py；事件分来自 event_scoring_engine.py；若主题快照不可用，则降级为旧版行业轮动和个股评分。",
+            "综合主线判断由主题强度、事件分、行情确认、行业/ETF轮动和市场风险约束共同生成；旧版行业轮动只作为确认项，不再单独作为最终结论。",
             "后续仍需接入更细的卖出规则、拥挤度模块和模型复盘。"
         ]
     }
@@ -2325,6 +3711,31 @@ def build_daily_decision_snapshot(
 # ============================================================
 # 终端输出
 # ============================================================
+
+
+def print_mainline_group(
+    title,
+    rows
+):
+    print(
+        title
+    )
+
+    if not rows:
+        print(
+            "  暂无。"
+        )
+
+        return
+
+    for item in rows:
+        print(
+            f"  - {item.get('name', '--'):<16} | "
+            f"综合分={item.get('final_score', 0):>6} | "
+            f"阶段={item.get('stage', '--'):<14} | "
+            f"动作={item.get('action', '--')}"
+        )
+
 
 def print_theme_group(
     title,
@@ -2442,46 +3853,13 @@ def print_daily_decision_report(
 
     print()
 
-    print_theme_group(
-        "重点主线：",
+    print_mainline_group(
+        "综合主线判断：",
         report.get(
-            "focus_themes",
+            "mainline_decisions",
             []
         )
     )
-
-    print()
-
-    print_theme_group(
-        "事件驱动方向：",
-        report.get(
-            "event_driven_themes",
-            []
-        )
-    )
-
-    print()
-
-    print(
-        "旧版行业轮动重点方向："
-    )
-
-    focus_sectors = report.get(
-        "focus_sectors",
-        []
-    )
-
-    if not focus_sectors:
-        print(
-            "  暂无。"
-        )
-
-    for item in focus_sectors:
-        print(
-            f"  - {item.get('name', '--')}（{item.get('symbol', '--')}） | "
-            f"综合分={item.get('composite_score', 0)} | "
-            f"信号={item.get('signal', '--')}"
-        )
 
     print()
 
