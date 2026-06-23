@@ -20,7 +20,7 @@ import historical_research
 # ============================================================
 
 
-MODULE_VERSION = "1.1.0"
+MODULE_VERSION = "1.2.0"
 
 RESEARCH_MODE = "simulation_only"
 
@@ -1181,10 +1181,13 @@ def normalize_external_alpha_row(
 
     name = safe_text(
         item.get(
-            "name",
+            "research_name",
             item.get(
-                "title",
-                f"{source}_alpha_{index + 1}"
+                "name",
+                item.get(
+                    "title",
+                    f"{source}_alpha_{index + 1}"
+                )
             )
         )
     )
@@ -1267,23 +1270,45 @@ def normalize_external_alpha_row(
         "factor_idea":
             safe_text(
                 item.get(
-                    "factor_idea",
+                    "factor_logic",
                     item.get(
-                        "description",
+                        "factor_idea",
                         item.get(
-                            "reason",
-                            "外部 Alpha 样本，等待人工解释和自有数据验证。"
+                            "description",
+                            item.get(
+                                "reason",
+                                "外部 Alpha 样本，等待人工解释和自有数据验证。"
+                            )
                         )
                     )
+                )
+            ),
+
+        "where_it_works":
+            safe_text(
+                item.get(
+                    "where_it_works",
+                    "待确认作用位置"
+                )
+            ),
+
+        "portfolio_use":
+            safe_text(
+                item.get(
+                    "portfolio_use",
+                    "可作为研究证据进入决策单，但不能单独触发模拟买入。"
                 )
             ),
 
         "market_fit":
             safe_text(
                 item.get(
-                    "market_fit",
-                    alpha_library_market_fit(
-                        alpha_type
+                    "market_regime_fit",
+                    item.get(
+                        "market_fit",
+                        alpha_library_market_fit(
+                            alpha_type
+                        )
                     )
                 )
             ),
@@ -1314,10 +1339,19 @@ def normalize_external_alpha_row(
         "risk_notes":
             item.get(
                 "risk_notes",
-                alpha_library_risk_notes(
-                    alpha_type,
-                    source
+                item.get(
+                    "failure_modes",
+                    alpha_library_risk_notes(
+                        alpha_type,
+                        source
+                    )
                 )
+            ),
+
+        "failure_modes":
+            item.get(
+                "failure_modes",
+                []
             ),
 
         "status":
@@ -1347,10 +1381,13 @@ def normalize_external_alpha_row(
             source != "yaoheng_internal",
 
         "migration_plan":
-            safe_text(
+            item.get(
+                "yaoheng_migration_plan",
                 item.get(
                     "migration_plan",
-                    "先解释因子逻辑，再迁移到曜衡可计算字段，并用自有数据回测。"
+                    [
+                        "先解释因子逻辑，再迁移到曜衡可计算字段，并用自有数据回测。"
+                    ]
                 )
             ),
 
@@ -1513,10 +1550,35 @@ def build_alpha_library_summary(
                 0
             ),
 
+        "worldquant_brain_count":
+            (
+                source_counts.get(
+                    "worldquant_brain",
+                    0
+                )
+                +
+                source_counts.get(
+                    "worldquant_brain_submitted",
+                    0
+                )
+            ),
+
         "bridge_candidate_count":
-            source_counts.get(
-                "alpha_research_bridge",
-                0
+            (
+                source_counts.get(
+                    "alpha_research_bridge",
+                    0
+                )
+                +
+                source_counts.get(
+                    "worldquant_brain",
+                    0
+                )
+                +
+                source_counts.get(
+                    "worldquant_brain_submitted",
+                    0
+                )
             ),
 
         "symbol_alpha_score_count":
@@ -1748,6 +1810,14 @@ def print_internal_alpha_library_report(
         "WorldQuant Forum:",
         summary.get(
             "worldquant_forum_count",
+            0
+        )
+    )
+
+    print(
+        "WorldQuant Brain:",
+        summary.get(
+            "worldquant_brain_count",
             0
         )
     )
