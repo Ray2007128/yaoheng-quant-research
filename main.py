@@ -27,6 +27,7 @@ from alpha_mutator import AlphaMutator
 
 import history_backfill
 import historical_research
+import internal_alpha_library
 import decision_engine
 import event_scoring_engine
 import market_data
@@ -4127,6 +4128,149 @@ def events_manual(
 
 
 # ============================================================
+# 内部 Alpha 库公开状态
+#
+# 只读取快照状态，不暴露敏感信息。
+# ============================================================
+
+def get_internal_alpha_library_public_status():
+    latest_file = getattr(
+        internal_alpha_library,
+        "LATEST_INTERNAL_ALPHA_FILE",
+        None
+    )
+
+    file_exists = (
+        latest_file is not None
+        and
+        latest_file.exists()
+    )
+
+    latest_generated_at = "--"
+    latest_ok = False
+    latest_message = "尚未生成内部 Alpha 库快照"
+    alpha_definition_count = 0
+    internal_alpha_count = 0
+    worldquant_brain_count = 0
+    bridge_candidate_count = 0
+    symbol_alpha_score_count = 0
+
+    if file_exists:
+        try:
+            payload = json.loads(
+                latest_file.read_text(
+                    encoding=
+                        "utf-8"
+                )
+            )
+
+            summary = payload.get(
+                "summary",
+                {}
+            )
+
+            latest_generated_at = payload.get(
+                "generated_at",
+                "--"
+            )
+
+            latest_ok = bool(
+                payload.get(
+                    "ok"
+                )
+            )
+
+            latest_message = payload.get(
+                "message",
+                "已有最近一次内部 Alpha 库快照"
+            )
+
+            alpha_definition_count = summary.get(
+                "alpha_definition_count",
+                0
+            )
+
+            internal_alpha_count = summary.get(
+                "internal_alpha_count",
+                0
+            )
+
+            worldquant_brain_count = summary.get(
+                "worldquant_brain_count",
+                0
+            )
+
+            bridge_candidate_count = summary.get(
+                "bridge_candidate_count",
+                0
+            )
+
+            symbol_alpha_score_count = summary.get(
+                "symbol_alpha_score_count",
+                0
+            )
+
+        except Exception as exc:
+            latest_message = (
+                "最近一次内部 Alpha 库快照读取失败："
+                +
+                repr(
+                    exc
+                )
+            )
+
+    return {
+        "module_version":
+            getattr(
+                internal_alpha_library,
+                "MODULE_VERSION",
+                "--"
+            ),
+
+        "research_mode":
+            getattr(
+                internal_alpha_library,
+                "RESEARCH_MODE",
+                "simulation_only"
+            ),
+
+        "latest_file_exists":
+            file_exists,
+
+        "latest_file_path":
+            str(
+                latest_file
+            )
+            if latest_file is not None
+            else "--",
+
+        "latest_ok":
+            latest_ok,
+
+        "latest_generated_at":
+            latest_generated_at,
+
+        "latest_message":
+            latest_message,
+
+        "alpha_definition_count":
+            alpha_definition_count,
+
+        "internal_alpha_count":
+            internal_alpha_count,
+
+        "worldquant_brain_count":
+            worldquant_brain_count,
+
+        "bridge_candidate_count":
+            bridge_candidate_count,
+
+        "symbol_alpha_score_count":
+            symbol_alpha_score_count
+    }
+
+
+# ============================================================
 # API：基础状态
 # ============================================================
 
@@ -4308,6 +4452,32 @@ def system_status():
 
             "message":
                 "事件评分引擎已接入；完整事件分请调用 /api/events/scores"
+        },
+
+
+        "internal_alpha_library": {
+            "enabled":
+                True,
+
+            "module_version":
+                getattr(
+                    internal_alpha_library,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "research_mode":
+                getattr(
+                    internal_alpha_library,
+                    "RESEARCH_MODE",
+                    "simulation_only"
+                ),
+
+            "status":
+                get_internal_alpha_library_public_status(),
+
+            "message":
+                "曜衡内部 Alpha 库已接入；完整数据请调用 /api/internal-alpha-library/latest 或 /api/internal-alpha-library/refresh"
         },
 
 
@@ -5084,6 +5254,242 @@ def historical_research_snapshot(
                 limit
         )
     )
+
+
+# ============================================================
+# API：曜衡内部 Alpha 库
+#
+# 只用于研究模拟，不执行真实交易。
+# ============================================================
+
+def load_latest_internal_alpha_library():
+    try:
+        latest_file = getattr(
+            internal_alpha_library,
+            "LATEST_INTERNAL_ALPHA_FILE",
+            None
+        )
+
+        if (
+            latest_file is not None
+            and
+            latest_file.exists()
+        ):
+            payload = json.loads(
+                latest_file.read_text(
+                    encoding=
+                        "utf-8"
+                )
+            )
+
+            return {
+                "ok":
+                    True,
+
+                "message":
+                    "最近一次内部 Alpha 库快照读取成功",
+
+                "from_cache":
+                    True,
+
+                "alpha_library":
+                    payload,
+
+                "status":
+                    get_internal_alpha_library_public_status()
+            }
+
+        report = (
+            internal_alpha_library
+            .build_internal_alpha_library_snapshot(
+                persist=
+                    True
+            )
+        )
+
+        return {
+            "ok":
+                bool(
+                    report.get(
+                        "ok",
+                        True
+                    )
+                ),
+
+            "message":
+                "内部 Alpha 库快照不存在，已自动生成",
+
+            "from_cache":
+                False,
+
+            "alpha_library":
+                report,
+
+            "status":
+                get_internal_alpha_library_public_status()
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "读取内部 Alpha 库失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "alpha_library":
+                None,
+
+            "status":
+                get_internal_alpha_library_public_status()
+        }
+
+
+def refresh_internal_alpha_library_snapshot(
+    window_days: int = 30,
+    limit: int = 100
+):
+    clean_window_days = max(
+        5,
+
+        min(
+            safe_int(
+                window_days,
+                30
+            ),
+
+            365
+        )
+    )
+
+    clean_limit = max(
+        10,
+
+        min(
+            safe_int(
+                limit,
+                100
+            ),
+
+            500
+        )
+    )
+
+    try:
+        report = (
+            internal_alpha_library
+            .build_internal_alpha_library_snapshot(
+                window_days=
+                    clean_window_days,
+
+                limit=
+                    clean_limit,
+
+                persist=
+                    True
+            )
+        )
+
+        return {
+            "ok":
+                bool(
+                    report.get(
+                        "ok",
+                        True
+                    )
+                ),
+
+            "message":
+                report.get(
+                    "message",
+                    "内部 Alpha 库快照已刷新"
+                ),
+
+            "from_cache":
+                False,
+
+            "alpha_library":
+                report,
+
+            "status":
+                get_internal_alpha_library_public_status()
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "message":
+                "刷新内部 Alpha 库失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "alpha_library":
+                None,
+
+            "status":
+                get_internal_alpha_library_public_status()
+        }
+
+
+@app.get(
+    "/api/internal-alpha-library/status"
+)
+def internal_alpha_library_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "status":
+            get_internal_alpha_library_public_status()
+    })
+
+
+@app.get(
+    "/api/internal-alpha-library/latest"
+)
+def internal_alpha_library_latest():
+    return JSONResponse(
+        load_latest_internal_alpha_library()
+    )
+
+
+@app.post(
+    "/api/internal-alpha-library/refresh"
+)
+def internal_alpha_library_refresh(
+    request: Request,
+    window_days: int = 30,
+    limit: int = 100
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    return JSONResponse(
+        refresh_internal_alpha_library_snapshot(
+            window_days=
+                window_days,
+
+            limit=
+                limit
+        )
+    )
+
 
 
 # ============================================================
