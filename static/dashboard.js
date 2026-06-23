@@ -7288,3 +7288,723 @@ loadDecisionCenter = async function() {
         }
     }
 };
+
+
+/* ==========================================================
+   最终内部 Alpha 库展示层
+
+   目的：
+   1. 读取 /api/internal-alpha-library/latest。
+   2. 渲染“我的 Alpha 库”页面。
+   3. 支持手动刷新 /api/internal-alpha-library/refresh。
+   4. 不删除、不替换原有 Brain Alpha 列表、决策中心、组合仓位和市场主线逻辑。
+   ========================================================== */
+
+function internalAlphaArray(value) {
+    return Array.isArray(value) ? value : [];
+}
+
+function internalAlphaObject(value) {
+    return (
+        value
+        &&
+        typeof value === "object"
+        &&
+        !Array.isArray(value)
+    )
+        ? value
+        : {};
+}
+
+function internalAlphaNumberText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return number.toFixed(digits);
+}
+
+function internalAlphaBoolText(value) {
+    return value === true ? "是" : "否";
+}
+
+function internalAlphaBoolBadgeClass(value) {
+    return value === true ? "green" : "blue";
+}
+
+function internalAlphaSourceText(value) {
+    const text = String(value || "");
+
+    if (text === "yaoheng_internal") {
+        return "曜衡内部";
+    }
+
+    if (
+        text === "worldquant_brain"
+        ||
+        text === "worldquant_brain_submitted"
+    ) {
+        return "Brain Submitted";
+    }
+
+    if (text === "worldquant_forum") {
+        return "WQ Forum";
+    }
+
+    if (text === "alpha_research_bridge") {
+        return "桥接候选";
+    }
+
+    return text || "--";
+}
+
+function internalAlphaSourceBadgeClass(value) {
+    const text = String(value || "");
+
+    if (text.includes("yaoheng")) {
+        return "green";
+    }
+
+    if (text.includes("worldquant_brain")) {
+        return "purple";
+    }
+
+    if (text.includes("forum")) {
+        return "amber";
+    }
+
+    return "blue";
+}
+
+function internalAlphaDirectionBadgeClass(value) {
+    const text = String(value || "");
+
+    if (
+        text.includes("动量")
+        ||
+        text.includes("趋势")
+    ) {
+        return "green";
+    }
+
+    if (
+        text.includes("量价")
+        ||
+        text.includes("流动性")
+    ) {
+        return "purple";
+    }
+
+    if (
+        text.includes("估值")
+        ||
+        text.includes("股息")
+        ||
+        text.includes("质量")
+    ) {
+        return "blue";
+    }
+
+    if (
+        text.includes("风险")
+        ||
+        text.includes("波动")
+    ) {
+        return "amber";
+    }
+
+    if (
+        text.includes("未分类")
+        ||
+        text.includes("待")
+    ) {
+        return "red";
+    }
+
+    return "blue";
+}
+
+function internalAlphaNeedsMigration(item) {
+    if (
+        item.needs_migration === true
+        ||
+        item.requires_migration === true
+    ) {
+        return true;
+    }
+
+    const source = String(item.source || "");
+
+    if (
+        source.includes("worldquant")
+        ||
+        source.includes("forum")
+    ) {
+        return true;
+    }
+
+    return false;
+}
+
+function internalAlphaExtractLibrary(data) {
+    if (
+        data
+        &&
+        data.alpha_library
+        &&
+        typeof data.alpha_library === "object"
+    ) {
+        return data.alpha_library;
+    }
+
+    return data || {};
+}
+
+function internalAlphaDefinitionRows(library) {
+    const candidates = [
+        library.alpha_definitions,
+        library.definitions,
+        library.alphas,
+        library.rows
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function internalAlphaSymbolScoreRows(library) {
+    const candidates = [
+        library.symbol_alpha_scores,
+        library.symbol_scores,
+        library.symbol_alpha_rows,
+        library.alpha_scores,
+        library.score_rows
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return internalAlphaDefinitionRows(library).filter(item => {
+        return Boolean(item.symbol);
+    });
+}
+
+function internalAlphaSummary(library) {
+    return internalAlphaObject(library.summary);
+}
+
+function renderInternalAlphaLibraryEmpty(message) {
+    setText(
+        "internalAlphaLibraryMessage",
+        `状态：${message || "等待 Alpha 库数据"}`
+    );
+
+    setText(
+        "internalAlphaLibraryGeneratedAt",
+        "最近生成时间：--"
+    );
+
+    [
+        "internalAlphaDefinitionCount",
+        "internalAlphaInternalCount",
+        "internalAlphaBrainCount",
+        "internalAlphaBridgeCount",
+        "internalAlphaSymbolScoreCount",
+        "internalAlphaDecisionSupportCount",
+        "internalAlphaPortfolioSupportCount"
+    ].forEach(id => {
+        setText(id, 0);
+    });
+
+    setText(
+        "internalAlphaResearchMode",
+        "--"
+    );
+
+    const sourceBox = document.getElementById("internalAlphaSourceSummary");
+
+    if (sourceBox) {
+        sourceBox.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "等待 Alpha 库来源统计。")}
+            </div>
+        `;
+    }
+
+    const definitionTable = document.getElementById("internalAlphaDefinitionTable");
+
+    if (definitionTable) {
+        definitionTable.innerHTML = `
+            <tr>
+                <td colspan="9">
+                    ${esc(message || "暂无 Alpha 定义。")}
+                </td>
+            </tr>
+        `;
+    }
+
+    const profiles = document.getElementById("internalAlphaResearchProfiles");
+
+    if (profiles) {
+        profiles.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "等待 Alpha 研究解释。")}
+            </div>
+        `;
+    }
+
+    const scoreTable = document.getElementById("internalAlphaSymbolScoreTable");
+
+    if (scoreTable) {
+        scoreTable.innerHTML = `
+            <tr>
+                <td colspan="8">
+                    ${esc(message || "暂无个股 Alpha 评分。")}
+                </td>
+            </tr>
+        `;
+    }
+}
+
+function renderInternalAlphaSummary(library, data) {
+    const summary = internalAlphaSummary(library);
+
+    setText(
+        "internalAlphaLibraryMessage",
+        `状态：${data.message || library.message || "内部 Alpha 库读取成功"}`
+        + ` ｜ 来源：${data.from_cache ? "缓存" : "实时生成"}`
+        + ` ｜ 版本：${library.module_version || "--"}`
+    );
+
+    setText(
+        "internalAlphaLibraryGeneratedAt",
+        `最近生成时间：${friendlyTime(library.generated_at, "--")}`
+    );
+
+    setText(
+        "internalAlphaDefinitionCount",
+        summary.alpha_definition_count ?? internalAlphaDefinitionRows(library).length
+    );
+
+    setText(
+        "internalAlphaInternalCount",
+        summary.internal_alpha_count ?? 0
+    );
+
+    setText(
+        "internalAlphaBrainCount",
+        summary.worldquant_brain_count ?? 0
+    );
+
+    setText(
+        "internalAlphaBridgeCount",
+        summary.bridge_candidate_count ?? 0
+    );
+
+    setText(
+        "internalAlphaSymbolScoreCount",
+        summary.symbol_alpha_score_count ?? internalAlphaSymbolScoreRows(library).length
+    );
+
+    setText(
+        "internalAlphaDecisionSupportCount",
+        summary.decision_support_count ?? 0
+    );
+
+    setText(
+        "internalAlphaPortfolioSupportCount",
+        summary.portfolio_support_count ?? 0
+    );
+
+    setText(
+        "internalAlphaResearchMode",
+        library.research_mode || "simulation_only"
+    );
+}
+
+function renderInternalAlphaSourceSummary(library) {
+    const target = document.getElementById("internalAlphaSourceSummary");
+
+    if (!target) {
+        return;
+    }
+
+    const summary = internalAlphaSummary(library);
+    const sourceCounts = internalAlphaObject(summary.source_counts);
+    const typeCounts = internalAlphaObject(summary.type_counts);
+
+    target.innerHTML = "";
+
+    const sourceEntries = Object.entries(sourceCounts);
+    const typeEntries = Object.entries(typeCounts);
+
+    if (!sourceEntries.length && !typeEntries.length) {
+        target.innerHTML = `
+            <div class="summary-item">
+                Alpha 库已读取，但暂无来源结构统计。
+            </div>
+        `;
+
+        return;
+    }
+
+    if (sourceEntries.length) {
+        target.innerHTML += `
+            <div class="summary-item">
+                <strong>来源结构</strong>：
+                ${sourceEntries.map(([key, value]) => {
+                    return `${internalAlphaSourceText(key)} ${value}`;
+                }).join(" ｜ ")}
+            </div>
+        `;
+    }
+
+    if (typeEntries.length) {
+        target.innerHTML += `
+            <div class="summary-item">
+                <strong>方向结构</strong>：
+                ${typeEntries.map(([key, value]) => {
+                    return `${key} ${value}`;
+                }).join(" ｜ ")}
+            </div>
+        `;
+    }
+
+    target.innerHTML += `
+        <div class="summary-item">
+            说明：Brain Alpha 目前是外部高质量研究样本，进入曜衡后仍需做表达式解释、数据字段迁移和自有数据回测，不能直接变成买入指令。
+        </div>
+    `;
+}
+
+function renderInternalAlphaDefinitionTable(library) {
+    const table = document.getElementById("internalAlphaDefinitionTable");
+
+    if (!table) {
+        return;
+    }
+
+    const rows = internalAlphaDefinitionRows(library);
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="9">
+                    暂无 Alpha 定义。请先刷新内部 Alpha 库。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.forEach(item => {
+        const source = item.source || "--";
+        const alphaType = item.alpha_type || item.category || "--";
+        const needsMigration = internalAlphaNeedsMigration(item);
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(item.alpha_id || item.id || "--")}</strong>
+                </td>
+
+                <td>
+                    ${esc(item.name || item.research_name || "--")}
+                </td>
+
+                <td>
+                    <span class="badge ${internalAlphaSourceBadgeClass(source)}">
+                        ${esc(internalAlphaSourceText(source))}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${internalAlphaDirectionBadgeClass(alphaType)}">
+                        ${esc(alphaType)}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(item.status || "--")}
+                </td>
+
+                <td>
+                    <span class="badge ${internalAlphaBoolBadgeClass(item.can_support_decision)}">
+                        ${esc(internalAlphaBoolText(item.can_support_decision))}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${internalAlphaBoolBadgeClass(item.can_support_portfolio)}">
+                        ${esc(internalAlphaBoolText(item.can_support_portfolio))}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${needsMigration ? "amber" : "green"}">
+                        ${esc(needsMigration ? "需要迁移" : "已可计算")}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(item.where_it_works || item.market_fit || "--")}
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function internalAlphaListText(value) {
+    if (Array.isArray(value)) {
+        return value.join("；");
+    }
+
+    return safeText(value, "--");
+}
+
+function renderInternalAlphaResearchProfiles(library) {
+    const target = document.getElementById("internalAlphaResearchProfiles");
+
+    if (!target) {
+        return;
+    }
+
+    const rows = internalAlphaDefinitionRows(library)
+        .filter(item => {
+            return (
+                item.factor_idea
+                ||
+                item.factor_logic
+                ||
+                item.where_it_works
+                ||
+                item.portfolio_use
+                ||
+                item.failure_modes
+                ||
+                item.migration_plan
+                ||
+                item.yaoheng_migration_plan
+            );
+        })
+        .slice(0, 10);
+
+    target.innerHTML = "";
+
+    if (!rows.length) {
+        target.innerHTML = `
+            <div class="summary-item">
+                暂无 Alpha 研究解释。后续需要从 Alpha 表达式中提取因子逻辑和适用环境。
+            </div>
+        `;
+
+        return;
+    }
+
+    rows.forEach(item => {
+        const migrationPlan = (
+            item.yaoheng_migration_plan
+            ||
+            item.migration_plan
+            ||
+            "--"
+        );
+
+        target.innerHTML += `
+            <div class="summary-item">
+                <strong>${esc(item.name || item.research_name || item.alpha_id || "--")}</strong>
+                <div class="muted-text">
+                    ${esc(item.alpha_id || item.id || "--")}
+                    ｜ ${esc(internalAlphaSourceText(item.source))}
+                    ｜ ${esc(item.alpha_type || item.category || "--")}
+                </div>
+
+                <div>
+                    <strong>因子逻辑：</strong>
+                    ${esc(item.factor_idea || item.factor_logic || "--")}
+                </div>
+
+                <div>
+                    <strong>适用位置：</strong>
+                    ${esc(item.where_it_works || item.market_fit || "--")}
+                </div>
+
+                <div>
+                    <strong>组合用途：</strong>
+                    ${esc(item.portfolio_use || item.decision_role || "--")}
+                </div>
+
+                <div>
+                    <strong>失效场景：</strong>
+                    ${esc(internalAlphaListText(item.failure_modes || item.risk_notes))}
+                </div>
+
+                <div>
+                    <strong>迁移计划：</strong>
+                    ${esc(internalAlphaListText(migrationPlan))}
+                </div>
+            </div>
+        `;
+    });
+}
+
+function renderInternalAlphaSymbolScoreTable(library) {
+    const table = document.getElementById("internalAlphaSymbolScoreTable");
+
+    if (!table) {
+        return;
+    }
+
+    const rows = internalAlphaSymbolScoreRows(library);
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="8">
+                    暂无个股 Alpha 评分。可能是历史研究数据不足，或当前快照只包含 Alpha 定义。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 80).forEach(item => {
+        const returnValue = Number(item.period_return_pct ?? 0);
+        const returnClass = returnValue >= 0 ? "green-text" : "red-text";
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(item.symbol || "--")}</strong>
+                </td>
+
+                <td>
+                    <strong>${esc(internalAlphaNumberText(item.composite_score, 2))}</strong>
+                </td>
+
+                <td>
+                    <span class="badge ${internalAlphaDirectionBadgeClass(item.grade)}">
+                        ${esc(item.grade || "--")}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(item.trend || "--")}
+                </td>
+
+                <td class="${returnClass}">
+                    ${esc(internalAlphaNumberText(item.period_return_pct, 2))}%
+                </td>
+
+                <td>
+                    ${esc(internalAlphaNumberText(item.max_drawdown_pct, 2))}%
+                </td>
+
+                <td>
+                    ${esc(internalAlphaNumberText(item.annualized_volatility_pct, 2))}%
+                </td>
+
+                <td>
+                    ${esc(internalAlphaNumberText(item.recent_volume_ratio, 2))}
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function renderInternalAlphaLibrary(data) {
+    const panelExists = document.getElementById("internalAlphaLibraryMessage");
+
+    if (!panelExists) {
+        return;
+    }
+
+    if (!data || data.ok === false) {
+        renderInternalAlphaLibraryEmpty(
+            data?.message || "读取内部 Alpha 库失败。"
+        );
+
+        return;
+    }
+
+    const library = internalAlphaExtractLibrary(data);
+
+    if (!library || Object.keys(library).length === 0) {
+        renderInternalAlphaLibraryEmpty(
+            "内部 Alpha 库返回为空。"
+        );
+
+        return;
+    }
+
+    renderInternalAlphaSummary(library, data);
+    renderInternalAlphaSourceSummary(library);
+    renderInternalAlphaDefinitionTable(library);
+    renderInternalAlphaResearchProfiles(library);
+    renderInternalAlphaSymbolScoreTable(library);
+}
+
+async function loadInternalAlphaLibrary() {
+    const data = await fetchJsonSingleFlight(
+        "/api/internal-alpha-library/latest",
+        {
+            timeoutMs: 90000
+        }
+    );
+
+    renderInternalAlphaLibrary(data);
+}
+
+async function refreshInternalAlphaLibrary() {
+    await runAdminAction("/api/internal-alpha-library/refresh", async () => {
+        const data = await fetchAdminJson(
+            "/api/internal-alpha-library/refresh?window_days=30&limit=100",
+            {
+                method: "POST",
+                timeoutMs: 90000
+            }
+        );
+
+        alert(data.message || "内部 Alpha 库刷新请求已完成");
+
+        renderInternalAlphaLibrary(data);
+
+        return data;
+    });
+}
+
+const showViewBeforeInternalAlphaLibrary = showView;
+
+showView = function(name, element) {
+    showViewBeforeInternalAlphaLibrary(name, element);
+
+    if (name === "internal-alpha-library") {
+        loadInternalAlphaLibrary().catch(error => {
+            console.error("内部 Alpha 库加载异常：", error);
+        });
+    }
+};
+
+window.addEventListener("DOMContentLoaded", () => {
+    loadInternalAlphaLibrary().catch(error => {
+        console.error("内部 Alpha 库初始化异常：", error);
+    });
+
+    scheduleSafeInterval(loadInternalAlphaLibrary, 120000);
+});
