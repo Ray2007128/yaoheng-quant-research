@@ -6794,3 +6794,497 @@ async function loadDecisionCenter() {
         decisionFinalRenderReviewPlan(report);
     }
 }
+
+/* ==========================================================
+   最终组合仓位建议展示层
+
+   目的：
+   1. 读取 decision_engine.py 输出的 portfolio_allocation。
+   2. 渲染低回撤研究模拟组合仓位建议。
+   3. 不删除、不替换原有综合主线、事件分、盘中决策和模拟持仓逻辑。
+   4. 本区块位于文件末尾，用包装方式增强 loadDecisionCenter。
+   ========================================================== */
+
+function portfolioAllocationArray(value) {
+    return Array.isArray(value) ? value : [];
+}
+
+function portfolioAllocationNumberText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return number.toFixed(digits);
+}
+
+function portfolioAllocationPctText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return `${number.toFixed(2)}%`;
+}
+
+function portfolioAllocationBadgeClass(value) {
+    const text = String(value || "");
+
+    if (
+        text.includes("防御")
+        ||
+        text.includes("高波")
+        ||
+        text.includes("风险")
+    ) {
+        return "amber";
+    }
+
+    if (
+        text.includes("谨慎")
+        ||
+        text.includes("中性")
+    ) {
+        return "blue";
+    }
+
+    if (
+        text.includes("风险偏好")
+        ||
+        text.includes("较高")
+    ) {
+        return "green";
+    }
+
+    return "purple";
+}
+
+function portfolioAllocationDecisionBadgeClass(value) {
+    if (typeof decisionFinalBadgeClass === "function") {
+        return decisionFinalBadgeClass(value);
+    }
+
+    if (typeof decisionBadgeClass === "function") {
+        return decisionBadgeClass(value);
+    }
+
+    return "blue";
+}
+
+function portfolioAllocationStockScoreText(value) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return number.toFixed(1);
+}
+
+function portfolioAllocationGet(report) {
+    const allocation = report?.portfolio_allocation || {};
+
+    if (
+        allocation
+        &&
+        typeof allocation === "object"
+    ) {
+        return allocation;
+    }
+
+    return {};
+}
+
+function renderPortfolioAllocationEmpty(message) {
+    setText(
+        "portfolioAllocationRiskLabel",
+        "--"
+    );
+
+    setText(
+        "portfolioAllocationEquityPct",
+        "--"
+    );
+
+    setText(
+        "portfolioAllocationCashPct",
+        "--"
+    );
+
+    setText(
+        "portfolioAllocationUnallocatedPct",
+        "--"
+    );
+
+    const notes = document.getElementById("portfolioAllocationNotes");
+
+    if (notes) {
+        notes.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "等待组合仓位建议。")}
+            </div>
+        `;
+    }
+
+    const themeTable = document.getElementById("portfolioThemeAllocationTable");
+
+    if (themeTable) {
+        themeTable.innerHTML = `
+            <tr>
+                <td colspan="7">
+                    ${esc(message || "暂无主题配置建议。")}
+                </td>
+            </tr>
+        `;
+    }
+
+    const stockTable = document.getElementById("portfolioStockAllocationTable");
+
+    if (stockTable) {
+        stockTable.innerHTML = `
+            <tr>
+                <td colspan="8">
+                    ${esc(message || "暂无个股模拟仓位建议。")}
+                </td>
+            </tr>
+        `;
+    }
+
+    const riskList = document.getElementById("portfolioRiskControlList");
+
+    if (riskList) {
+        riskList.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "等待组合风控约束。")}
+            </div>
+        `;
+    }
+}
+
+function renderPortfolioAllocationSummary(allocation) {
+    const riskElement = document.getElementById("portfolioAllocationRiskLabel");
+
+    if (riskElement) {
+        riskElement.innerHTML = `
+            <span class="badge ${portfolioAllocationBadgeClass(allocation.market_risk_label)}">
+                ${esc(allocation.market_risk_label || "--")}
+            </span>
+        `;
+    }
+
+    setText(
+        "portfolioAllocationEquityPct",
+        portfolioAllocationPctText(allocation.total_equity_target_pct)
+    );
+
+    setText(
+        "portfolioAllocationCashPct",
+        portfolioAllocationPctText(allocation.cash_target_pct)
+    );
+
+    setText(
+        "portfolioAllocationUnallocatedPct",
+        portfolioAllocationPctText(allocation.unallocated_equity_pct)
+    );
+
+    const notes = document.getElementById("portfolioAllocationNotes");
+
+    if (!notes) {
+        return;
+    }
+
+    const rows = [
+        ...portfolioAllocationArray(allocation.rebalance_notes),
+        ...portfolioAllocationArray(allocation.notes)
+    ];
+
+    notes.innerHTML = "";
+
+    if (!rows.length) {
+        notes.innerHTML = `
+            <div class="summary-item">
+                组合仓位建议已生成，但暂无文字说明。
+            </div>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 8).forEach(item => {
+        notes.innerHTML += `
+            <div class="summary-item">
+                ${esc(item)}
+            </div>
+        `;
+    });
+}
+
+function renderPortfolioThemeAllocations(allocation) {
+    const table = document.getElementById("portfolioThemeAllocationTable");
+
+    if (!table) {
+        return;
+    }
+
+    const rows = portfolioAllocationArray(allocation.theme_allocations);
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="7">
+                    当前暂无主题配置建议。可能是主线分不足、市场风险过高，或组合模块主动保留现金。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.forEach(item => {
+        const stage = item.stage || "--";
+        const action = item.action || "--";
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(item.theme_name || "--")}</strong>
+                </td>
+
+                <td>
+                    <span class="badge ${portfolioAllocationDecisionBadgeClass(stage)}">
+                        ${esc(stage)}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(action)}
+                </td>
+
+                <td>
+                    ${esc(portfolioAllocationNumberText(item.mainline_score, 1))}
+                </td>
+
+                <td>
+                    ${esc(portfolioAllocationNumberText(item.risk_adjusted_score, 1))}
+                </td>
+
+                <td>
+                    <strong>
+                        ${esc(portfolioAllocationPctText(item.target_weight_pct))}
+                    </strong>
+                    <div class="muted-text">
+                        上限 ${esc(portfolioAllocationPctText(item.max_weight_pct))}
+                    </div>
+                </td>
+
+                <td>
+                    ${esc(item.reason || "--")}
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function renderPortfolioStockAllocations(allocation) {
+    const table = document.getElementById("portfolioStockAllocationTable");
+
+    if (!table) {
+        return;
+    }
+
+    const rows = portfolioAllocationArray(allocation.stock_allocations);
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="8">
+                    当前暂无个股模拟仓位建议。系统不会为了填满仓位而强行买入低质量标的。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.forEach(item => {
+        const action = item.action || "--";
+
+        const reduceExitText = [
+            item.reduce_condition,
+            item.exit_condition
+        ]
+            .filter(Boolean)
+            .join(" ｜ ");
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(item.symbol || "--")}</strong>
+                </td>
+
+                <td>
+                    <span class="badge ${portfolioAllocationDecisionBadgeClass(action)}">
+                        ${esc(action)}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(portfolioAllocationStockScoreText(item.stock_score))}
+                </td>
+
+                <td>
+                    ${esc(item.theme_name || "--")}
+                </td>
+
+                <td>
+                    ${esc(item.subtheme_name || "--")}
+                </td>
+
+                <td>
+                    <strong>
+                        ${esc(portfolioAllocationPctText(item.target_weight_pct))}
+                    </strong>
+                    <div class="muted-text">
+                        单股上限 ${esc(portfolioAllocationPctText(item.max_weight_pct))}
+                    </div>
+                </td>
+
+                <td>
+                    ${esc(item.add_condition || item.reason || "--")}
+                </td>
+
+                <td>
+                    ${esc(reduceExitText || "--")}
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function renderPortfolioRiskControls(allocation) {
+    const target = document.getElementById("portfolioRiskControlList");
+
+    if (!target) {
+        return;
+    }
+
+    const rows = portfolioAllocationArray(allocation.risk_controls);
+
+    target.innerHTML = "";
+
+    if (!rows.length) {
+        target.innerHTML = `
+            <div class="summary-item">
+                暂无组合风控约束。
+            </div>
+        `;
+
+        return;
+    }
+
+    rows.forEach(item => {
+        target.innerHTML += `
+            <div class="summary-item">
+                <strong>${esc(item.name || "--")}</strong>
+                ：${esc(item.value || "--")}
+                <div class="muted-text">
+                    ${esc(item.reason || "--")}
+                </div>
+            </div>
+        `;
+    });
+}
+
+function renderPortfolioAllocation(report) {
+    const hasPortfolioPanel = document.getElementById("portfolioAllocationRiskLabel");
+
+    if (!hasPortfolioPanel) {
+        return;
+    }
+
+    const allocation = portfolioAllocationGet(report);
+
+    if (
+        !allocation
+        ||
+        Object.keys(allocation).length === 0
+    ) {
+        renderPortfolioAllocationEmpty(
+            "当前决策单尚未包含 portfolio_allocation 字段。请确认 decision_engine.py 已接入 portfolio_allocator。"
+        );
+
+        return;
+    }
+
+    if (allocation.ok === false) {
+        renderPortfolioAllocationEmpty(
+            allocation.message || "组合仓位模块暂未生成有效结果。"
+        );
+
+        return;
+    }
+
+    renderPortfolioAllocationSummary(allocation);
+    renderPortfolioThemeAllocations(allocation);
+    renderPortfolioStockAllocations(allocation);
+    renderPortfolioRiskControls(allocation);
+}
+
+const loadDecisionCenterBeforePortfolioAllocation = loadDecisionCenter;
+
+loadDecisionCenter = async function() {
+    await loadDecisionCenterBeforePortfolioAllocation();
+
+    const data = await fetchJsonSingleFlight(
+        "/api/decision/daily?window_days=30&limit=100",
+        {
+            timeoutMs: 90000
+        }
+    );
+
+    const report = (
+        data
+        &&
+        data.decision
+        &&
+        typeof data.decision === "object"
+    )
+        ? data.decision
+        : data;
+
+    if (
+        !report
+        ||
+        data.ok === false
+        ||
+        report.ok === false
+    ) {
+        renderPortfolioAllocationEmpty(
+            data.message || report?.message || "无法读取组合仓位建议。"
+        );
+
+        return;
+    }
+
+    renderPortfolioAllocation(report);
+
+    const allocation = portfolioAllocationGet(report);
+
+    if (allocation && allocation.ok !== false) {
+        const currentMessageElement = document.getElementById("decisionCenterMessage");
+
+        if (currentMessageElement) {
+            currentMessageElement.innerText = (
+                currentMessageElement.innerText
+                +
+                ` ｜ 组合仓位已渲染：主题 ${portfolioAllocationArray(allocation.theme_allocations).length} 条，个股 ${portfolioAllocationArray(allocation.stock_allocations).length} 条`
+            );
+        }
+    }
+};
