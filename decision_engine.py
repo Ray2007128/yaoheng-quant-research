@@ -22,6 +22,11 @@ try:
 except Exception:
     theme_strength_engine = None
 
+try:
+    import portfolio_allocator
+except Exception:
+    portfolio_allocator = None
+
 
 # ============================================================
 # 曜衡 AI 投研台：每日决策引擎 v2
@@ -37,7 +42,7 @@ except Exception:
 # ============================================================
 
 
-MODULE_VERSION = "2.1.2"
+MODULE_VERSION = "2.2.0"
 RESEARCH_MODE = "simulation_only"
 
 
@@ -2603,6 +2608,129 @@ def build_frontend_sector_confirmation_text(
     )
 
 
+
+
+def build_portfolio_allocation_payload(
+    report
+):
+    """
+    构建低回撤研究模拟组合仓位建议。
+
+    说明：
+    - portfolio_allocator.py 是独立组合仓位模块；
+    - decision_engine.py 只负责调用并把结果挂到每日决策单；
+    - 如果组合模块不可用或运行失败，不影响原有决策单生成。
+    """
+    if portfolio_allocator is None:
+        return {
+            "ok":
+                False,
+
+            "module":
+                "portfolio_allocator",
+
+            "message":
+                "portfolio_allocator 模块不可用，暂未生成组合仓位建议。",
+
+            "total_equity_target_pct":
+                report.get(
+                    "market",
+                    {}
+                ).get(
+                    "suggested_equity_exposure_pct",
+                    0
+                ),
+
+            "cash_target_pct":
+                100.0
+                -
+                safe_float(
+                    report.get(
+                        "market",
+                        {}
+                    ).get(
+                        "suggested_equity_exposure_pct",
+                        0
+                    )
+                ),
+
+            "theme_allocations":
+                [],
+
+            "stock_allocations":
+                [],
+
+            "risk_controls":
+                [],
+
+            "rebalance_notes":
+                [
+                    "组合仓位模块尚未接入成功，当前仅保留原有风险预算。"
+                ]
+        }
+
+    try:
+        return portfolio_allocator.build_portfolio_allocation(
+            report,
+            persist=
+                True
+        )
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "module":
+                "portfolio_allocator",
+
+            "message":
+                "组合仓位建议生成失败，但每日决策单主体已保留。",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "total_equity_target_pct":
+                report.get(
+                    "market",
+                    {}
+                ).get(
+                    "suggested_equity_exposure_pct",
+                    0
+                ),
+
+            "cash_target_pct":
+                100.0
+                -
+                safe_float(
+                    report.get(
+                        "market",
+                        {}
+                    ).get(
+                        "suggested_equity_exposure_pct",
+                        0
+                    )
+                ),
+
+            "theme_allocations":
+                [],
+
+            "stock_allocations":
+                [],
+
+            "risk_controls":
+                [],
+
+            "rebalance_notes":
+                [
+                    "组合仓位模块运行失败，暂不使用该结果进行页面展示。"
+                ]
+        }
+
+
+
 def build_decision_center_payload(
     report,
     mainline_decisions,
@@ -4129,12 +4257,16 @@ def build_daily_decision_snapshot(
         "decision_center":
             None,
 
+        "portfolio_allocation":
+            None,
+
         "notes": [
             "当前所有结论均为研究模拟，不构成投资建议。",
             "模拟仓位仅用于组合构建测试，不能用于真实下单。",
             "综合主线判断由主题强度、事件分、行情确认、行业/ETF轮动和市场风险约束共同生成；旧版行业轮动只作为确认项，不再单独作为最终结论。",
             "decision_center.mainline_table_rows 是前端综合主线判断表的稳定读取字段。",
-            "后续仍需接入更细的卖出规则、拥挤度模块和模型复盘。"
+            "portfolio_allocation 是低回撤研究模拟组合仓位建议字段，用于后续前端组合仓位展示。",
+            "后续仍需接入更细的卖出规则、拥挤度模块、消息面可信度增强和模型复盘。"
         ]
     }
 
@@ -4145,6 +4277,13 @@ def build_daily_decision_snapshot(
         mainline_decisions,
         mainline_groups
     )
+
+    report[
+        "portfolio_allocation"
+    ] = build_portfolio_allocation_payload(
+        report
+    )
+
     DECISION_DIR.mkdir(
         parents=
             True,
@@ -4357,6 +4496,45 @@ def print_daily_decision_report(
     )
 
     print()
+
+    allocation = report.get(
+        "portfolio_allocation",
+        {}
+    )
+
+    if allocation:
+        print(
+            "组合仓位建议："
+        )
+
+        print(
+            f"  - 权益目标：{allocation.get('total_equity_target_pct', '--')}%"
+        )
+
+        print(
+            f"  - 现金 / 防御：{allocation.get('cash_target_pct', '--')}%"
+        )
+
+        print(
+            f"  - 主题仓位数：{len(allocation.get('theme_allocations', []))}"
+        )
+
+        print(
+            f"  - 个股仓位数：{len(allocation.get('stock_allocations', []))}"
+        )
+
+        for item in allocation.get(
+            "theme_allocations",
+            []
+        )[
+            :
+            5
+        ]:
+            print(
+                f"    · {item.get('theme_name', '--')}: {item.get('target_weight_pct', 0)}% | {item.get('stage', '--')}"
+            )
+
+        print()
 
     print(
         "风险提示："
