@@ -23,7 +23,7 @@ from dotenv import load_dotenv
 # ============================================================
 
 
-MODULE_VERSION = "1.1.0"
+MODULE_VERSION = "1.2.0"
 
 RESEARCH_MODE = "simulation_only"
 
@@ -1773,6 +1773,236 @@ class BrainClient:
         }
 
     # ========================================================
+    # 补齐 submitted Alpha 详情
+    # ========================================================
+
+    def merge_alpha_detail_row(
+        self,
+        base_row,
+        detail_row
+    ):
+        """
+        合并 Alpha 列表行和详情行。
+
+        原则：
+        - 列表中的 alpha_id / status / metrics 不轻易覆盖；
+        - 详情中的 expression / settings / regular 优先补充；
+        - 不把详情读取失败当成整个流程失败。
+        """
+        merged = dict(
+            base_row
+            or
+            {}
+        )
+
+        detail_row = dict(
+            detail_row
+            or
+            {}
+        )
+
+        for key in [
+            "expression",
+            "alpha_expression",
+            "regular",
+            "universe",
+            "region",
+            "delay",
+            "decay",
+            "neutralization",
+            "truncation",
+            "pasteurization",
+            "created_at",
+            "updated_at"
+        ]:
+            value = detail_row.get(
+                key
+            )
+
+            if value not in [
+                None,
+                "",
+                "--"
+            ]:
+                merged[
+                    key
+                ] = value
+
+        for key in [
+            "sharpe",
+            "fitness",
+            "turnover",
+            "returns",
+            "drawdown",
+            "margin"
+        ]:
+            base_value = merged.get(
+                key
+            )
+
+            detail_value = detail_row.get(
+                key
+            )
+
+            if base_value in [
+                None,
+                "",
+                "--"
+            ] and detail_value not in [
+                None,
+                "",
+                "--"
+            ]:
+                merged[
+                    key
+                ] = detail_value
+
+        merged[
+            "detail_enriched"
+        ] = True
+
+        return merged
+
+    def enrich_alpha_details(
+        self,
+        alphas,
+        max_details=50
+    ):
+        """
+        对 submitted Alpha 逐个读取详情。
+
+        说明：
+        - submitted Alpha 数量通常很少，适合逐个补详情；
+        - 如果某个 alpha detail 失败，不影响其他 Alpha；
+        - 详情主要用于补 expression，便于后续研究命名和迁移判断。
+        """
+        rows = as_list(
+            alphas
+        )
+
+        clean_limit = max(
+            0,
+            min(
+                safe_int(
+                    max_details,
+                    50
+                ),
+                100
+            )
+        )
+
+        output = []
+
+        detail_errors = []
+
+        for index, item in enumerate(
+            rows
+        ):
+            if index >= clean_limit:
+                output.append(
+                    item
+                )
+
+                continue
+
+            alpha_id = (
+                item.get(
+                    "alpha_id"
+                )
+                or
+                item.get(
+                    "id"
+                )
+                or
+                ""
+            )
+
+            if not alpha_id:
+                output.append(
+                    item
+                )
+
+                detail_errors.append({
+                    "alpha_id":
+                        "--",
+
+                    "message":
+                        "alpha_id 为空，无法读取详情。"
+                })
+
+                continue
+
+            result = self.fetch_alpha_detail(
+                alpha_id
+            )
+
+            if not result.get(
+                "ok"
+            ):
+                unchanged = dict(
+                    item
+                )
+
+                unchanged[
+                    "detail_enriched"
+                ] = False
+
+                output.append(
+                    unchanged
+                )
+
+                detail_errors.append({
+                    "alpha_id":
+                        alpha_id,
+
+                    "message":
+                        result.get(
+                            "message",
+                            "详情读取失败"
+                        ),
+
+                    "detail":
+                        result.get(
+                            "detail",
+                            ""
+                        )
+                })
+
+                continue
+
+            detail_alpha = result.get(
+                "alpha",
+                {}
+            )
+
+            merged = self.merge_alpha_detail_row(
+                item,
+                detail_alpha
+            )
+
+            output.append(
+                merged
+            )
+
+        return {
+            "rows":
+                output,
+
+            "detail_errors":
+                detail_errors,
+
+            "detail_enriched_count":
+                sum(
+                    1
+                    for item in output
+                    if item.get(
+                        "detail_enriched"
+                    )
+                )
+        }
+
+
+    # ========================================================
     # 保存 Brain Alpha 快照
     # ========================================================
 
@@ -1875,7 +2105,8 @@ class BrainClient:
         self,
         limit=300,
         submitted_only=True,
-        persist=True
+        persist=True,
+        enrich_details=True
     ):
         if submitted_only:
             result = self.fetch_submitted_alphas(
@@ -1926,12 +2157,46 @@ class BrainClient:
             []
         )
 
+        detail_enrichment = {
+            "detail_enriched_count":
+                0,
+
+            "detail_errors":
+                []
+        }
+
+        if enrich_details and rows:
+            detail_enrichment = self.enrich_alpha_details(
+                rows,
+                max_details=50
+            )
+
+            rows = detail_enrichment.get(
+                "rows",
+                rows
+            )
+
         if persist:
             return self.save_brain_alpha_snapshot(
                 rows,
                 detail={
                     "submitted_only":
                         submitted_only,
+
+                    "enrich_details":
+                        enrich_details,
+
+                    "detail_enriched_count":
+                        detail_enrichment.get(
+                            "detail_enriched_count",
+                            0
+                        ),
+
+                    "detail_errors":
+                        detail_enrichment.get(
+                            "detail_errors",
+                            []
+                        ),
 
                     "source_result_message":
                         result.get(
@@ -1982,6 +2247,26 @@ class BrainClient:
 
             "generated_at":
                 now_text(),
+
+            "detail": {
+                "submitted_only":
+                    submitted_only,
+
+                "enrich_details":
+                    enrich_details,
+
+                "detail_enriched_count":
+                    detail_enrichment.get(
+                        "detail_enriched_count",
+                        0
+                    ),
+
+                "detail_errors":
+                    detail_enrichment.get(
+                        "detail_errors",
+                        []
+                    )
+            },
 
             "rows":
                 rows,
@@ -2038,14 +2323,16 @@ def fetch_alpha_detail(
 def build_worldquant_brain_alpha_snapshot(
     limit=300,
     submitted_only=True,
-    persist=True
+    persist=True,
+    enrich_details=True
 ):
     client = BrainClient()
 
     return client.build_worldquant_brain_alpha_snapshot(
         limit=limit,
         submitted_only=submitted_only,
-        persist=persist
+        persist=persist,
+        enrich_details=enrich_details
     )
 
 
@@ -2053,7 +2340,8 @@ if __name__ == "__main__":
     snapshot = build_worldquant_brain_alpha_snapshot(
         limit=300,
         submitted_only=True,
-        persist=True
+        persist=True,
+        enrich_details=True
     )
 
     print(
@@ -2116,12 +2404,22 @@ if __name__ == "__main__":
         :
         20
     ]:
+        expression_preview = str(
+            item.get(
+                "expression",
+                ""
+            )
+            or
+            ""
+        )[:80]
+
         print(
             f"{item.get('alpha_id', '--'):<24} | "
             f"Sharpe={item.get('sharpe', '--')!s:<8} | "
             f"Fitness={item.get('fitness', '--')!s:<8} | "
             f"Turnover={item.get('turnover', '--')!s:<8} | "
-            f"Status={item.get('status', '--')}"
+            f"Status={item.get('status', '--')} | "
+            f"Expr={expression_preview}"
         )
 
     print()
