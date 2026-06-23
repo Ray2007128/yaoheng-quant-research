@@ -2075,6 +2075,168 @@
             </section>
 
 
+
+
+            <section class="panel">
+
+                <h2>
+                    组合仓位建议
+                </h2>
+
+                <p class="research-note">
+                    当前组合仓位仅用于研究模拟。系统以低回撤为优先目标，在市场风险预算、主线强度、主题集中度和单股上限约束下，给出权益仓位、现金仓位、主题仓位和个股模拟仓位建议。
+                </p>
+
+                <section class="cards">
+
+                    <div class="card">
+                        <p>组合风险状态</p>
+                        <h2
+                            id="portfolioAllocationRiskLabel"
+                            class="medium-card-value"
+                        >
+                            --
+                        </h2>
+                    </div>
+
+                    <div class="card">
+                        <p>目标权益仓位</p>
+                        <h2 id="portfolioAllocationEquityPct">
+                            --
+                        </h2>
+                    </div>
+
+                    <div class="card">
+                        <p>现金 / 防御仓位</p>
+                        <h2 id="portfolioAllocationCashPct">
+                            --
+                        </h2>
+                    </div>
+
+                    <div class="card">
+                        <p>未分配权益仓位</p>
+                        <h2 id="portfolioAllocationUnallocatedPct">
+                            --
+                        </h2>
+                    </div>
+
+                </section>
+
+
+                <div
+                    class="summary-box"
+                    id="portfolioAllocationNotes"
+                >
+
+                    <div class="summary-item">
+                        等待组合仓位建议。
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    主题配置建议
+                </h2>
+
+                <p class="research-note">
+                    主题仓位不是买入指令，而是把“综合主线判断”转化为组合层面的模拟配置比例。高波风险下，即使主线成立，也会压低主题仓位。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>主题方向</th>
+                                <th>阶段</th>
+                                <th>动作</th>
+                                <th>主线分</th>
+                                <th>风险调整分</th>
+                                <th>建议主题仓位</th>
+                                <th>仓位原因</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="portfolioThemeAllocationTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    个股模拟仓位建议
+                </h2>
+
+                <p class="research-note">
+                    个股仓位受到总权益仓位、主题仓位、单股上限和动作类型共同约束。没有高质量候选时，系统不会为了填满仓位而强行买入。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Symbol</th>
+                                <th>动作</th>
+                                <th>个股分</th>
+                                <th>主题方向</th>
+                                <th>细分方向</th>
+                                <th>建议模拟仓位</th>
+                                <th>加仓条件</th>
+                                <th>降仓 / 退出条件</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="portfolioStockAllocationTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    组合风控约束
+                </h2>
+
+                <p class="research-note">
+                    组合模块优先控制回撤，避免单一主题、单一股票或高波动环境下的风险集中。
+                </p>
+
+                <div
+                    class="summary-box"
+                    id="portfolioRiskControlList"
+                >
+
+                    <div class="summary-item">
+                        等待组合风控约束。
+                    </div>
+
+                </div>
+
+            </section>
+
             <section class="panel">
 
                 <h2>
