@@ -15,7 +15,7 @@
 
     <link
         rel="stylesheet"
-        href="/static/style.css?v=20260623-portfolio-allocation"
+        href="/static/style.css?v=20260623-internal-alpha-library"
     >
 </head>
 
@@ -140,6 +140,13 @@
                 <summary class="nav-group-title">
                     Alpha 研究
                 </summary>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('internal-alpha-library', this)"
+                >
+                    我的 Alpha 库
+                </div>
 
                 <div
                     class="menu-item nav-subitem"
@@ -2682,6 +2689,247 @@
 
 
         <!-- ============================================== -->
+        <!-- 我的 Alpha 库 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-internal-alpha-library"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <div class="decision-header">
+
+                    <div>
+
+                        <h2>
+                            我的 Alpha 库
+                        </h2>
+
+                        <p id="internalAlphaLibraryMessage">
+                            状态：等待加载
+                        </p>
+
+                        <p
+                            id="internalAlphaLibraryGeneratedAt"
+                            class="research-note"
+                        >
+                            最近生成时间：--
+                        </p>
+
+                    </div>
+
+                    <div>
+
+                        <button
+                            class="purple"
+                            onclick="refreshInternalAlphaLibrary()"
+                            type="button"
+                        >
+                            刷新 Alpha 库
+                        </button>
+
+                        <button
+                            class="gray"
+                            onclick="loadInternalAlphaLibrary()"
+                            type="button"
+                        >
+                            读取最新 Alpha 库
+                        </button>
+
+                    </div>
+
+                </div>
+
+                <p class="research-note">
+                    这里展示曜衡自己的 Alpha 研究资产库。包括内部 Alpha、WorldQuant Brain submitted Alpha、Forum 手动样本和桥接候选。Brain Alpha 不会直接作为买入信号，必须先解释、迁移、回测并通过低回撤约束。
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>Alpha 定义总数</p>
+                    <h2 id="internalAlphaDefinitionCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>曜衡内部 Alpha</p>
+                    <h2 id="internalAlphaInternalCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>Brain Submitted Alpha</p>
+                    <h2 id="internalAlphaBrainCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>桥接候选</p>
+                    <h2 id="internalAlphaBridgeCount">0</h2>
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>个股 Alpha 评分</p>
+                    <h2 id="internalAlphaSymbolScoreCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>可辅助决策</p>
+                    <h2 id="internalAlphaDecisionSupportCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>可辅助组合</p>
+                    <h2 id="internalAlphaPortfolioSupportCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>研究模式</p>
+                    <h2
+                        id="internalAlphaResearchMode"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    Alpha 来源结构
+                </h2>
+
+                <div
+                    class="summary-box"
+                    id="internalAlphaSourceSummary"
+                >
+
+                    <div class="summary-item">
+                        等待 Alpha 库来源统计。
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    Alpha 研究资产列表
+                </h2>
+
+                <p class="research-note">
+                    这张表用于管理 Alpha 研究资产。重点看名称、来源、方向、作用位置、是否需要迁移，以及是否能辅助决策或组合仓位。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Alpha ID</th>
+                                <th>名称</th>
+                                <th>来源</th>
+                                <th>方向</th>
+                                <th>状态</th>
+                                <th>可辅助决策</th>
+                                <th>可辅助组合</th>
+                                <th>是否需迁移</th>
+                                <th>作用位置</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="internalAlphaDefinitionTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    Alpha 研究解释
+                </h2>
+
+                <p class="research-note">
+                    点击或刷新后，这里展示前几条 Alpha 的因子逻辑、适用环境、组合用途、失效场景和迁移计划。后续会继续做成可点击详情。
+                </p>
+
+                <div
+                    class="summary-box"
+                    id="internalAlphaResearchProfiles"
+                >
+
+                    <div class="summary-item">
+                        等待 Alpha 研究解释。
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    当前个股 Alpha 评分
+                </h2>
+
+                <p class="research-note">
+                    这里展示基于曜衡自有历史研究指标计算出的个股 Alpha 综合分。它和 Brain Alpha 不同，是当前数据环境中可直接计算的内部评分。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Symbol</th>
+                                <th>综合分</th>
+                                <th>评级</th>
+                                <th>趋势</th>
+                                <th>区间收益</th>
+                                <th>最大回撤</th>
+                                <th>年化波动率</th>
+                                <th>量比</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="internalAlphaSymbolScoreTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
         <!-- Alpha 生成器 -->
         <!-- ============================================== -->
 
@@ -3399,7 +3647,7 @@
 </div>
 
 
-<script src="/static/dashboard.js?v=20260623-portfolio-allocation"></script>
+<script src="/static/dashboard.js?v=20260623-internal-alpha-library"></script>
 
 </body>
 
