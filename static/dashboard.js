@@ -8008,3 +8008,836 @@ window.addEventListener("DOMContentLoaded", () => {
 
     scheduleSafeInterval(loadInternalAlphaLibrary, 120000);
 });
+
+/* === YAOHENG_RESEARCH_FOUNDATION_FRONTEND_START === */
+/* ==========================================================
+   最终研究基础设施展示层
+
+   目的：
+   1. 读取 /api/data-quality/latest 与 /api/data-quality/refresh。
+   2. 读取 /api/alpha-idea-library/latest 与 /api/alpha-idea-library/refresh。
+   3. 读取 /api/alpha-forward-tracker/latest、/api/alpha-forward-tracker/due
+      与 /api/alpha-forward-tracker/refresh。
+   4. 渲染“研究基础设施”页面。
+   5. 不删除、不替换现有市场主线、决策中心、组合仓位、模拟持仓和内部 Alpha 库逻辑。
+   ========================================================== */
+
+function researchFoundationArray(value) {
+    return Array.isArray(value) ? value : [];
+}
+
+function researchFoundationObject(value) {
+    return (
+        value
+        &&
+        typeof value === "object"
+        &&
+        !Array.isArray(value)
+    )
+        ? value
+        : {};
+}
+
+function researchFoundationNumberText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return number.toFixed(digits);
+}
+
+function researchFoundationPercentText(value, digits = 1) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    if (number <= 1 && number >= 0) {
+        return `${(number * 100).toFixed(digits)}%`;
+    }
+
+    return `${number.toFixed(digits)}%`;
+}
+
+function researchFoundationBoolText(value) {
+    return value === true ? "是" : "否";
+}
+
+function researchFoundationBoolBadgeClass(value) {
+    return value === true ? "green" : "blue";
+}
+
+function researchFoundationGradeBadgeClass(value) {
+    const text = String(value || "").toUpperCase();
+
+    if (text === "A") {
+        return "green";
+    }
+
+    if (text === "B") {
+        return "blue";
+    }
+
+    if (text === "C") {
+        return "amber";
+    }
+
+    if (text === "D" || text === "F") {
+        return "red";
+    }
+
+    return "purple";
+}
+
+function researchFoundationStatusBadgeClass(value) {
+    const text = String(value || "");
+
+    if (
+        text.includes("ready")
+        ||
+        text.includes("可")
+        ||
+        text.includes("已")
+        ||
+        text.includes("pending")
+    ) {
+        return "green";
+    }
+
+    if (
+        text.includes("needs")
+        ||
+        text.includes("等待")
+        ||
+        text.includes("观察")
+    ) {
+        return "amber";
+    }
+
+    if (
+        text.includes("failed")
+        ||
+        text.includes("失败")
+        ||
+        text.includes("过期")
+    ) {
+        return "red";
+    }
+
+    return "blue";
+}
+
+function researchFoundationExtractDataQuality(data) {
+    if (
+        data
+        &&
+        data.data_quality
+        &&
+        typeof data.data_quality === "object"
+    ) {
+        return data.data_quality;
+    }
+
+    return data || {};
+}
+
+function researchFoundationExtractAlphaIdeas(data) {
+    if (
+        data
+        &&
+        data.alpha_idea_library
+        &&
+        typeof data.alpha_idea_library === "object"
+    ) {
+        return data.alpha_idea_library;
+    }
+
+    if (
+        data
+        &&
+        data.idea_library
+        &&
+        typeof data.idea_library === "object"
+    ) {
+        return data.idea_library;
+    }
+
+    return data || {};
+}
+
+function researchFoundationExtractForwardTracker(data) {
+    if (
+        data
+        &&
+        data.alpha_forward_tracker
+        &&
+        typeof data.alpha_forward_tracker === "object"
+    ) {
+        return data.alpha_forward_tracker;
+    }
+
+    if (
+        data
+        &&
+        data.forward_tracker
+        &&
+        typeof data.forward_tracker === "object"
+    ) {
+        return data.forward_tracker;
+    }
+
+    return data || {};
+}
+
+function researchFoundationRowsFromPayload(payload) {
+    const candidates = [
+        payload.rows,
+        payload.top_rows,
+        payload.items,
+        payload.symbols,
+        payload.alpha_ideas,
+        payload.ideas,
+        payload.tasks,
+        payload.observations,
+        payload.due_tasks,
+        payload.due_observations
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function renderDataQualityEmpty(message) {
+    setText(
+        "dataQualityMessage",
+        `状态：${message || "等待数据质量扫描结果"}`
+    );
+
+    setText(
+        "dataQualityGeneratedAt",
+        "最近扫描时间：--"
+    );
+
+    const table = document.getElementById("dataQualityTable");
+
+    if (table) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="9">
+                    ${esc(message || "暂无数据质量结果。")}
+                </td>
+            </tr>
+        `;
+    }
+}
+
+function renderDataQuality(data) {
+    const payload = researchFoundationExtractDataQuality(data);
+
+    if (!payload || payload.ok === false || Object.keys(payload).length === 0) {
+        renderDataQualityEmpty(
+            payload?.message || data?.message || "读取数据质量扫描结果失败。"
+        );
+
+        return;
+    }
+
+    const summary = researchFoundationObject(payload.summary);
+    const rows = researchFoundationRowsFromPayload(payload);
+    const table = document.getElementById("dataQualityTable");
+
+    setText(
+        "dataQualityMessage",
+        `状态：${payload.message || data.message || "数据质量扫描结果读取成功"}`
+    );
+
+    setText(
+        "dataQualityGeneratedAt",
+        `最近扫描时间：${friendlyTime(payload.generated_at, "--")}`
+    );
+
+    setText(
+        "dataQualitySymbolCount",
+        summary.symbol_count ?? rows.length
+    );
+
+    setText(
+        "dataQualityBacktestReadyCount",
+        summary.backtest_ready_count ?? 0
+    );
+
+    setText(
+        "dataQualityAlphaScoringReadyCount",
+        summary.alpha_scoring_ready_count ?? 0
+    );
+
+    setText(
+        "dataQualityAverageScore",
+        researchFoundationNumberText(summary.average_quality_score, 2)
+    );
+
+    setText(
+        "dataQualityAverageCoverage",
+        researchFoundationPercentText(summary.average_coverage_ratio, 1)
+    );
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="9">
+                    暂无股票级数据质量明细。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 120).forEach(item => {
+        const grade = item.quality_grade || item.grade || "--";
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(item.symbol || "--")}</strong>
+                </td>
+
+                <td>
+                    <span class="badge ${researchFoundationGradeBadgeClass(grade)}">
+                        ${esc(grade)}
+                    </span>
+                </td>
+
+                <td>
+                    <strong>${esc(researchFoundationNumberText(item.quality_score, 2))}</strong>
+                </td>
+
+                <td>
+                    ${esc(item.row_count ?? item.rows ?? "--")}
+                </td>
+
+                <td>
+                    ${esc(researchFoundationPercentText(item.coverage_ratio, 1))}
+                </td>
+
+                <td>
+                    ${esc(item.unique_trading_days ?? item.trading_days ?? "--")}
+                </td>
+
+                <td>
+                    ${esc(researchFoundationNumberText(item.data_age_days, 2))}
+                </td>
+
+                <td>
+                    <span class="badge ${researchFoundationBoolBadgeClass(item.usable_for_alpha_scoring)}">
+                        ${esc(researchFoundationBoolText(item.usable_for_alpha_scoring))}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${researchFoundationBoolBadgeClass(item.usable_for_backtest)}">
+                        ${esc(researchFoundationBoolText(item.usable_for_backtest))}
+                    </span>
+                    <div class="muted-text">
+                        ${esc(researchFoundationArray(item.warnings).join("；") || item.warning || "--")}
+                    </div>
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function renderAlphaIdeaLibraryEmpty(message) {
+    setText(
+        "alphaIdeaLibraryMessage",
+        `状态：${message || "等待 Alpha 候选思路库"}`
+    );
+
+    setText(
+        "alphaIdeaLibraryGeneratedAt",
+        "最近生成时间：--"
+    );
+
+    const table = document.getElementById("alphaIdeaLibraryTable");
+
+    if (table) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="10">
+                    ${esc(message || "暂无 Alpha 候选思路。")}
+                </td>
+            </tr>
+        `;
+    }
+}
+
+function renderAlphaIdeaLibrary(data) {
+    const payload = researchFoundationExtractAlphaIdeas(data);
+
+    if (!payload || payload.ok === false || Object.keys(payload).length === 0) {
+        renderAlphaIdeaLibraryEmpty(
+            payload?.message || data?.message || "读取 Alpha 候选思路库失败。"
+        );
+
+        return;
+    }
+
+    const summary = researchFoundationObject(payload.summary);
+    const rows = researchFoundationRowsFromPayload(payload);
+    const table = document.getElementById("alphaIdeaLibraryTable");
+
+    setText(
+        "alphaIdeaLibraryMessage",
+        `状态：${payload.message || data.message || "Alpha 候选思路库读取成功"}`
+    );
+
+    setText(
+        "alphaIdeaLibraryGeneratedAt",
+        `最近生成时间：${friendlyTime(payload.generated_at, "--")}`
+    );
+
+    setText(
+        "alphaIdeaCount",
+        summary.alpha_idea_count ?? rows.length
+    );
+
+    setText(
+        "alphaIdeaCanComputeCount",
+        summary.can_compute_count ?? 0
+    );
+
+    setText(
+        "alphaIdeaCanBacktestCount",
+        summary.can_backtest_count ?? 0
+    );
+
+    setText(
+        "alphaIdeaCanForwardTestCount",
+        summary.can_forward_test_now_count ?? summary.can_forward_test_count ?? 0
+    );
+
+    setText(
+        "alphaIdeaNeedsMoreHistoryCount",
+        summary.needs_more_history ?? summary.needs_more_history_count ?? 0
+    );
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="10">
+                    暂无 Alpha 候选思路。请先刷新 Alpha 候选思路库。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 150).forEach(item => {
+        const status = item.status || item.compute_status || "--";
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(item.alpha_id || item.id || "--")}</strong>
+                </td>
+
+                <td>
+                    ${esc(item.name || item.alpha_name || "--")}
+                </td>
+
+                <td>
+                    <span class="badge ${internalAlphaDirectionBadgeClass(item.category || item.alpha_type)}">
+                        ${esc(item.category || item.alpha_type || "--")}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(item.strategy_module || item.module || "--")}
+                </td>
+
+                <td>
+                    <span class="badge ${researchFoundationStatusBadgeClass(status)}">
+                        ${esc(status)}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(item.priority ?? "--")}
+                </td>
+
+                <td>
+                    <span class="badge ${researchFoundationBoolBadgeClass(item.can_compute_now)}">
+                        ${esc(researchFoundationBoolText(item.can_compute_now))}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${researchFoundationBoolBadgeClass(item.can_backtest_now)}">
+                        ${esc(researchFoundationBoolText(item.can_backtest_now))}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${researchFoundationBoolBadgeClass(item.can_forward_test_now)}">
+                        ${esc(researchFoundationBoolText(item.can_forward_test_now))}
+                    </span>
+                </td>
+
+                <td class="expr">
+                    ${esc(
+                        item.description
+                        || item.factor_idea
+                        || item.expected_edge
+                        || item.formula_hint
+                        || "--"
+                    )}
+                    <div class="muted-text">
+                        标的：${esc(researchFoundationArray(item.symbols).join(" / ") || item.benchmark_symbol || item.symbol || "--")}
+                    </div>
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function renderAlphaForwardTrackerEmpty(message) {
+    setText(
+        "alphaForwardTrackerMessage",
+        `状态：${message || "等待 Alpha forward test 观察任务"}`
+    );
+
+    setText(
+        "alphaForwardTrackerGeneratedAt",
+        "最近生成时间：--"
+    );
+
+    const table = document.getElementById("alphaForwardTrackerTable");
+
+    if (table) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="10">
+                    ${esc(message || "暂无 Alpha forward test 观察任务。")}
+                </td>
+            </tr>
+        `;
+    }
+}
+
+function alphaForwardRows(latestPayload, duePayload) {
+    const latestRows = researchFoundationRowsFromPayload(latestPayload);
+    const dueRows = researchFoundationRowsFromPayload(duePayload);
+
+    if (dueRows.length) {
+        return dueRows;
+    }
+
+    return latestRows;
+}
+
+function renderAlphaForwardTracker(latestData, dueData) {
+    const payload = researchFoundationExtractForwardTracker(latestData);
+    const duePayload = researchFoundationExtractForwardTracker(dueData);
+
+    if (!payload || payload.ok === false || Object.keys(payload).length === 0) {
+        renderAlphaForwardTrackerEmpty(
+            payload?.message || latestData?.message || "读取 Alpha forward tracker 失败。"
+        );
+
+        return;
+    }
+
+    const summary = researchFoundationObject(payload.summary);
+    const rows = alphaForwardRows(payload, duePayload);
+    const table = document.getElementById("alphaForwardTrackerTable");
+
+    setText(
+        "alphaForwardTrackerMessage",
+        `状态：${payload.message || latestData.message || "Alpha forward test 观察任务读取成功"}`
+        + ` ｜ 到期待复盘：${researchFoundationRowsFromPayload(duePayload).length}`
+    );
+
+    setText(
+        "alphaForwardTrackerGeneratedAt",
+        `最近生成时间：${friendlyTime(payload.generated_at, "--")}`
+    );
+
+    setText(
+        "alphaForwardTaskCount",
+        summary.task_count ?? rows.length
+    );
+
+    setText(
+        "alphaForwardObservationCount",
+        summary.observation_count ?? 0
+    );
+
+    setText(
+        "alphaForwardPendingCount",
+        summary.pending_observation_count ?? summary.pending_count ?? 0
+    );
+
+    setText(
+        "alphaForwardDueCount",
+        researchFoundationRowsFromPayload(duePayload).length
+    );
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="10">
+                    暂无可展示的 forward test 观察任务。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 150).forEach(item => {
+        const status = item.status || item.result_status || "--";
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(item.alpha_id || item.id || "--")}</strong>
+                </td>
+
+                <td>
+                    ${esc(item.alpha_name || item.name || "--")}
+                </td>
+
+                <td>
+                    <strong>${esc(item.symbol || item.benchmark_symbol || "--")}</strong>
+                </td>
+
+                <td>
+                    ${esc(item.horizon_days ?? item.horizon ?? "--")} 天
+                </td>
+
+                <td>
+                    ${esc(friendlyTime(item.observation_date || item.created_at, "--"))}
+                </td>
+
+                <td>
+                    ${esc(friendlyTime(item.due_date || item.review_date, "--"))}
+                </td>
+
+                <td>
+                    <span class="badge ${researchFoundationStatusBadgeClass(status)}">
+                        ${esc(status)}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(researchFoundationNumberText(item.entry_price, 2))}
+                </td>
+
+                <td>
+                    ${esc(researchFoundationNumberText(item.result_return_pct ?? item.actual_return_pct, 2))}%
+                </td>
+
+                <td class="expr">
+                    ${esc(item.expected_edge || item.result_message || item.notes || "--")}
+                </td>
+            </tr>
+        `;
+    });
+}
+
+async function loadResearchFoundation() {
+    const [
+        dataQualityData,
+        alphaIdeaData,
+        alphaForwardData,
+        alphaForwardDueData
+    ] = await Promise.all([
+        fetchJsonSingleFlight(
+            "/api/data-quality/latest",
+            {
+                timeoutMs: 90000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/alpha-idea-library/latest",
+            {
+                timeoutMs: 90000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/alpha-forward-tracker/latest",
+            {
+                timeoutMs: 90000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/alpha-forward-tracker/due",
+            {
+                timeoutMs: 90000
+            }
+        )
+    ]);
+
+    renderDataQuality(dataQualityData);
+    renderAlphaIdeaLibrary(alphaIdeaData);
+    renderAlphaForwardTracker(alphaForwardData, alphaForwardDueData);
+}
+
+async function refreshDataQuality() {
+    await runAdminAction("/api/data-quality/refresh", async () => {
+        const data = await fetchAdminJson(
+            "/api/data-quality/refresh",
+            {
+                method: "POST",
+                timeoutMs: 120000
+            }
+        );
+
+        alert(data.message || "数据质量扫描刷新请求已完成");
+
+        renderDataQuality(data);
+
+        return data;
+    });
+}
+
+async function refreshAlphaIdeaLibrary() {
+    await runAdminAction("/api/alpha-idea-library/refresh", async () => {
+        const data = await fetchAdminJson(
+            "/api/alpha-idea-library/refresh",
+            {
+                method: "POST",
+                timeoutMs: 120000
+            }
+        );
+
+        alert(data.message || "Alpha 候选思路库刷新请求已完成");
+
+        renderAlphaIdeaLibrary(data);
+
+        return data;
+    });
+}
+
+async function refreshAlphaForwardTracker() {
+    await runAdminAction("/api/alpha-forward-tracker/refresh", async () => {
+        const data = await fetchAdminJson(
+            "/api/alpha-forward-tracker/refresh",
+            {
+                method: "POST",
+                timeoutMs: 120000
+            }
+        );
+
+        alert(data.message || "Alpha forward test 观察任务刷新请求已完成");
+
+        await loadResearchFoundation();
+
+        return data;
+    });
+}
+
+async function refreshResearchFoundation() {
+    await runAdminAction("/api/research-foundation/refresh-all", async () => {
+        const [
+            dataQualityData,
+            alphaIdeaData,
+            alphaForwardData
+        ] = await Promise.all([
+            fetchAdminJson(
+                "/api/data-quality/refresh",
+                {
+                    method: "POST",
+                    timeoutMs: 120000
+                }
+            ),
+
+            fetchAdminJson(
+                "/api/alpha-idea-library/refresh",
+                {
+                    method: "POST",
+                    timeoutMs: 120000
+                }
+            ),
+
+            fetchAdminJson(
+                "/api/alpha-forward-tracker/refresh",
+                {
+                    method: "POST",
+                    timeoutMs: 120000
+                }
+            )
+        ]);
+
+        renderDataQuality(dataQualityData);
+        renderAlphaIdeaLibrary(alphaIdeaData);
+
+        await loadResearchFoundation();
+
+        alert("研究基础设施刷新请求已完成");
+
+        return {
+            ok:
+                dataQualityData.ok !== false
+                &&
+                alphaIdeaData.ok !== false
+                &&
+                alphaForwardData.ok !== false,
+
+            message:
+                "研究基础设施刷新请求已完成"
+        };
+    });
+}
+
+const showViewBeforeResearchFoundation = showView;
+
+showView = function(name, element) {
+    showViewBeforeResearchFoundation(name, element);
+
+    if (name === "research-foundation") {
+        loadResearchFoundation().catch(error => {
+            console.error("研究基础设施加载异常：", error);
+        });
+    }
+};
+
+window.addEventListener("DOMContentLoaded", () => {
+    loadResearchFoundation().catch(error => {
+        console.error("研究基础设施初始化异常：", error);
+    });
+
+    scheduleSafeInterval(loadResearchFoundation, 120000);
+});
+
+/* === YAOHENG_RESEARCH_FOUNDATION_FRONTEND_END === */

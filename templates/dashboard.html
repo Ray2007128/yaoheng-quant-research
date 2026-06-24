@@ -15,7 +15,7 @@
 
     <link
         rel="stylesheet"
-        href="/static/style.css?v=20260623-internal-alpha-library"
+        href="/static/style.css?v=20260624-research-foundation"
     >
 </head>
 
@@ -146,6 +146,13 @@
                     onclick="showView('internal-alpha-library', this)"
                 >
                     我的 Alpha 库
+                </div>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('research-foundation', this)"
+                >
+                    研究基础设施
                 </div>
 
                 <div
@@ -2689,6 +2696,311 @@
 
 
         <!-- ============================================== -->
+        <!-- 研究基础设施 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-research-foundation"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <div class="decision-header">
+
+                    <div>
+
+                        <h2>
+                            研究基础设施
+                        </h2>
+
+                        <p id="researchFoundationMessage">
+                            状态：等待加载
+                        </p>
+
+                        <p
+                            id="researchFoundationGeneratedAt"
+                            class="research-note"
+                        >
+                            最近更新时间：--
+                        </p>
+
+                    </div>
+
+                    <div>
+
+                        <button
+                            id="researchFoundationReadButton"
+                            class="gray"
+                            type="button"
+                        >
+                            读取最新数据
+                        </button>
+
+                        <button
+                            id="researchFoundationRefreshButton"
+                            class="purple"
+                            type="button"
+                        >
+                            刷新三项基础设施
+                        </button>
+
+                    </div>
+
+                </div>
+
+                <p class="research-note">
+                    这里是 Alpha 研究进入决策系统前的基础设施层：先检查数据质量，再管理 Alpha 候选池，最后把可观察的 Alpha 放入 forward test 台账。它不直接下结论，也不直接影响真实交易。
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>数据覆盖股票数</p>
+                    <h2 id="dataQualitySymbolCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>可做 Alpha 评分</p>
+                    <h2 id="dataQualityAlphaReadyCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>可严格回测</p>
+                    <h2 id="dataQualityBacktestReadyCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>平均质量分</p>
+                    <h2 id="dataQualityAverageScore">--</h2>
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>Alpha 候选总数</p>
+                    <h2 id="alphaIdeaCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>当前可计算</p>
+                    <h2 id="alphaIdeaCanComputeCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>可前向观察</p>
+                    <h2 id="alphaIdeaCanForwardTestCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>仍需历史数据</p>
+                    <h2 id="alphaIdeaNeedsMoreHistoryCount">0</h2>
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>Forward 任务数</p>
+                    <h2 id="alphaForwardTaskCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>观察记录数</p>
+                    <h2 id="alphaForwardObservationCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>等待复盘</p>
+                    <h2 id="alphaForwardPendingCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>今日到期</p>
+                    <h2 id="alphaForwardDueCount">0</h2>
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    数据质量概览
+                </h2>
+
+                <p
+                    id="dataQualityMessage"
+                    class="research-note"
+                >
+                    等待数据质量检查结果。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Symbol</th>
+                                <th>质量分</th>
+                                <th>等级</th>
+                                <th>记录数</th>
+                                <th>覆盖率</th>
+                                <th>可 Alpha 评分</th>
+                                <th>可严格回测</th>
+                                <th>主要警告</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="dataQualityTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    Alpha 候选池
+                </h2>
+
+                <p
+                    id="alphaIdeaLibraryMessage"
+                    class="research-note"
+                >
+                    等待 Alpha 候选池结果。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Alpha ID</th>
+                                <th>名称</th>
+                                <th>类别</th>
+                                <th>策略模块</th>
+                                <th>状态</th>
+                                <th>可计算</th>
+                                <th>可前向观察</th>
+                                <th>需要数据</th>
+                                <th>用途说明</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="alphaIdeaLibraryTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    Alpha Forward Test 台账
+                </h2>
+
+                <p
+                    id="alphaForwardTrackerMessage"
+                    class="research-note"
+                >
+                    等待 forward test 台账结果。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Alpha ID</th>
+                                <th>名称</th>
+                                <th>Symbol</th>
+                                <th>周期</th>
+                                <th>观察日</th>
+                                <th>到期日</th>
+                                <th>入场价</th>
+                                <th>状态</th>
+                                <th>预期优势</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="alphaForwardTrackerTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    今日到期复盘
+                </h2>
+
+                <p class="research-note">
+                    这里展示今日已经到期、需要检查 1日 / 5日 / 20日表现的 Alpha 观察任务。后续接入历史价格后，会自动计算绝对收益和相对 SPY / QQQ 的超额收益。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Alpha ID</th>
+                                <th>名称</th>
+                                <th>Symbol</th>
+                                <th>周期</th>
+                                <th>观察日</th>
+                                <th>到期日</th>
+                                <th>状态</th>
+                                <th>说明</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="alphaForwardDueTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
         <!-- 我的 Alpha 库 -->
         <!-- ============================================== -->
 
@@ -3647,7 +3959,7 @@
 </div>
 
 
-<script src="/static/dashboard.js?v=20260623-internal-alpha-library"></script>
+<script src="/static/dashboard.js?v=20260624-research-foundation"></script>
 
 </body>
 
