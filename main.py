@@ -28,6 +28,9 @@ from alpha_mutator import AlphaMutator
 import history_backfill
 import historical_research
 import internal_alpha_library
+import data_quality
+import alpha_idea_library
+import alpha_forward_tracker
 import decision_engine
 import event_scoring_engine
 import market_data
@@ -4481,6 +4484,54 @@ def system_status():
         },
 
 
+        "data_quality": {
+            "enabled":
+                True,
+
+            "module_version":
+                getattr(
+                    data_quality,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "数据质量检查模块已接入；完整数据请调用 /api/data-quality/latest 或 /api/data-quality/refresh"
+        },
+
+
+        "alpha_idea_library": {
+            "enabled":
+                True,
+
+            "module_version":
+                getattr(
+                    alpha_idea_library,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "Alpha 候选思路库已接入；完整数据请调用 /api/alpha-idea-library/latest 或 /api/alpha-idea-library/refresh"
+        },
+
+
+        "alpha_forward_tracker": {
+            "enabled":
+                True,
+
+            "module_version":
+                getattr(
+                    alpha_forward_tracker,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "Alpha forward test 台账已接入；完整数据请调用 /api/alpha-forward-tracker/latest、/api/alpha-forward-tracker/refresh 或 /api/alpha-forward-tracker/due"
+        },
+
+
         "decision_engine": {
             "enabled":
                 True,
@@ -5490,6 +5541,275 @@ def internal_alpha_library_refresh(
         )
     )
 
+
+
+
+# ============================================================
+# API：数据质量 / Alpha 候选池 / Alpha Forward Test
+#
+# 当前阶段：
+# - 只用于研究模拟。
+# - 不执行真实交易。
+# - refresh 属于写入 data/ 快照文件，因此需要 ADMIN_TOKEN。
+# ============================================================
+
+@app.get(
+    "/api/data-quality/latest"
+)
+def data_quality_latest():
+    return JSONResponse(
+        data_quality
+        .get_data_quality_latest()
+    )
+
+
+@app.post(
+    "/api/data-quality/refresh"
+)
+def data_quality_refresh(
+    request: Request,
+    window_days: int = 180,
+    max_files: int = 800,
+    max_rows_per_file: int = 20000
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    clean_window_days = max(
+        30,
+
+        min(
+            safe_int(
+                window_days,
+                180
+            ),
+
+            730
+        )
+    )
+
+    clean_max_files = max(
+        20,
+
+        min(
+            safe_int(
+                max_files,
+                800
+            ),
+
+            5000
+        )
+    )
+
+    clean_max_rows_per_file = max(
+        1000,
+
+        min(
+            safe_int(
+                max_rows_per_file,
+                20000
+            ),
+
+            200000
+        )
+    )
+
+    try:
+        return JSONResponse(
+            data_quality
+            .build_data_quality_snapshot(
+                window_days=
+                    clean_window_days,
+
+                max_files=
+                    clean_max_files,
+
+                max_rows_per_file=
+                    clean_max_rows_per_file,
+
+                write_file=
+                    True
+            )
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "刷新数据质量快照失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
+
+
+@app.get(
+    "/api/alpha-idea-library/latest"
+)
+def alpha_idea_library_latest():
+    return JSONResponse(
+        alpha_idea_library
+        .get_alpha_idea_library_latest()
+    )
+
+
+@app.post(
+    "/api/alpha-idea-library/refresh"
+)
+def alpha_idea_library_refresh(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    try:
+        return JSONResponse(
+            alpha_idea_library
+            .build_alpha_idea_library_snapshot(
+                write_file=
+                    True
+            )
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "刷新 Alpha 候选思路库失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
+
+
+@app.get(
+    "/api/alpha-forward-tracker/latest"
+)
+def alpha_forward_tracker_latest():
+    return JSONResponse(
+        alpha_forward_tracker
+        .get_alpha_forward_tracker_latest()
+    )
+
+
+@app.get(
+    "/api/alpha-forward-tracker/due"
+)
+def alpha_forward_tracker_due():
+    try:
+        rows = (
+            alpha_forward_tracker
+            .due_observations()
+        )
+
+        return JSONResponse({
+            "ok":
+                True,
+
+            "module":
+                "alpha_forward_tracker",
+
+            "module_version":
+                getattr(
+                    alpha_forward_tracker,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "已读取今日到期的 Alpha forward test 观察任务",
+
+            "due_observation_count":
+                len(
+                    rows
+                ),
+
+            "rows":
+                rows
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "读取到期 Alpha forward test 观察任务失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "rows":
+                []
+        })
+
+
+@app.post(
+    "/api/alpha-forward-tracker/refresh"
+)
+def alpha_forward_tracker_refresh(
+    request: Request,
+    deduplicate_against_latest: bool = False
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    try:
+        return JSONResponse(
+            alpha_forward_tracker
+            .build_alpha_forward_tracker_snapshot(
+                write_file=
+                    True,
+
+                append_history=
+                    True,
+
+                deduplicate_against_latest=
+                    deduplicate_against_latest
+            )
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "刷新 Alpha forward test 台账失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
 
 
 # ============================================================
