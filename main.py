@@ -28,6 +28,7 @@ from alpha_mutator import AlphaMutator
 import history_backfill
 import historical_research
 import internal_alpha_library
+import alpha_backtest
 import data_quality
 import alpha_idea_library
 import alpha_forward_tracker
@@ -4273,6 +4274,134 @@ def get_internal_alpha_library_public_status():
     }
 
 
+
+# ============================================================
+# 内部 Alpha 回测公开状态
+#
+# 只展示回测报告状态，不执行真实交易。
+# ============================================================
+
+def get_internal_alpha_backtest_public_status():
+    latest_file = getattr(
+        alpha_backtest,
+        "LATEST_REPORT_FILE",
+        None
+    )
+
+    file_exists = (
+        latest_file is not None
+        and
+        latest_file.exists()
+    )
+
+    latest_generated_at = "--"
+    latest_ok = False
+    latest_message = "尚未生成内部 Alpha 回测报告"
+    overall_status = "not_ready"
+    ready_horizon_count = 0
+    ready_horizons = []
+    best_horizon = "--"
+
+    if file_exists:
+        try:
+            payload = json.loads(
+                latest_file.read_text(
+                    encoding=
+                        "utf-8"
+                )
+            )
+
+            summary = payload.get(
+                "summary",
+                {}
+            )
+
+            latest_generated_at = payload.get(
+                "generated_at",
+                "--"
+            )
+
+            latest_ok = bool(
+                payload.get(
+                    "ok"
+                )
+            )
+
+            latest_message = payload.get(
+                "message",
+                "已有最近一次内部 Alpha 回测报告"
+            )
+
+            overall_status = summary.get(
+                "overall_status",
+                "not_ready"
+            )
+
+            ready_horizon_count = summary.get(
+                "ready_horizon_count",
+                0
+            )
+
+            ready_horizons = summary.get(
+                "ready_horizons",
+                []
+            )
+
+            best_horizon = summary.get(
+                "best_horizon",
+                "--"
+            )
+
+        except Exception as exc:
+            latest_message = (
+                "最近一次内部 Alpha 回测报告读取失败："
+                +
+                repr(
+                    exc
+                )
+            )
+
+    return {
+        "module_version":
+            getattr(
+                alpha_backtest,
+                "MODULE_VERSION",
+                "--"
+            ),
+
+        "latest_file_exists":
+            file_exists,
+
+        "latest_file_path":
+            str(
+                latest_file
+            )
+            if latest_file is not None
+            else "--",
+
+        "latest_ok":
+            latest_ok,
+
+        "latest_generated_at":
+            latest_generated_at,
+
+        "latest_message":
+            latest_message,
+
+        "overall_status":
+            overall_status,
+
+        "ready_horizon_count":
+            ready_horizon_count,
+
+        "ready_horizons":
+            ready_horizons,
+
+        "best_horizon":
+            best_horizon
+    }
+
+
 # ============================================================
 # API：基础状态
 # ============================================================
@@ -4529,6 +4658,25 @@ def system_status():
 
             "message":
                 "Alpha forward test 台账已接入；完整数据请调用 /api/alpha-forward-tracker/latest、/api/alpha-forward-tracker/refresh 或 /api/alpha-forward-tracker/due"
+        },
+
+
+        "internal_alpha_backtest": {
+            "enabled":
+                True,
+
+            "module_version":
+                getattr(
+                    alpha_backtest,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "status":
+                get_internal_alpha_backtest_public_status(),
+
+            "message":
+                "内部 Alpha 回测引擎已接入；完整数据请调用 /api/internal-alpha-backtest/latest、/api/internal-alpha-backtest/status 或 /api/internal-alpha-backtest/refresh"
         },
 
 
@@ -5809,6 +5957,152 @@ def alpha_forward_tracker_refresh(
                 repr(
                     exc
                 )
+        })
+
+
+
+# ============================================================
+# API：内部 Alpha 回测
+#
+# 当前阶段：
+# - 只用于研究模拟。
+# - latest/status 为只读接口。
+# - refresh 会重新运行回测并写入 data/backtests，因此需要 ADMIN_TOKEN。
+# ============================================================
+
+@app.get(
+    "/api/internal-alpha-backtest/status"
+)
+def internal_alpha_backtest_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "status":
+            get_internal_alpha_backtest_public_status()
+    })
+
+
+@app.get(
+    "/api/internal-alpha-backtest/latest"
+)
+def internal_alpha_backtest_latest():
+    try:
+        latest = (
+            alpha_backtest
+            .load_latest_report()
+        )
+
+        return JSONResponse({
+            "ok":
+                bool(
+                    latest.get(
+                        "ok",
+                        False
+                    )
+                ),
+
+            "message":
+                latest.get(
+                    "message",
+                    "内部 Alpha 回测报告读取完成"
+                ),
+
+            "from_cache":
+                True,
+
+            "backtest":
+                latest,
+
+            "status":
+                get_internal_alpha_backtest_public_status()
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "读取内部 Alpha 回测报告失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "backtest":
+                None,
+
+            "status":
+                get_internal_alpha_backtest_public_status()
+        })
+
+
+@app.post(
+    "/api/internal-alpha-backtest/refresh"
+)
+def internal_alpha_backtest_refresh(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    try:
+        report = (
+            alpha_backtest
+            .run_internal_alpha_backtest()
+        )
+
+        return JSONResponse({
+            "ok":
+                bool(
+                    report.get(
+                        "ok",
+                        False
+                    )
+                ),
+
+            "message":
+                report.get(
+                    "message",
+                    "内部 Alpha 回测已刷新"
+                ),
+
+            "from_cache":
+                False,
+
+            "backtest":
+                report,
+
+            "status":
+                get_internal_alpha_backtest_public_status()
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "刷新内部 Alpha 回测失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "backtest":
+                None,
+
+            "status":
+                get_internal_alpha_backtest_public_status()
         })
 
 
