@@ -3138,6 +3138,213 @@
 
             <section class="panel">
 
+                <div class="decision-header">
+
+                    <div>
+
+                        <h2>
+                            内部 Alpha 回测验证
+                        </h2>
+
+                        <p id="internalAlphaBacktestMessage">
+                            状态：等待加载
+                        </p>
+
+                        <p
+                            id="internalAlphaBacktestGeneratedAt"
+                            class="research-note"
+                        >
+                            最近回测时间：--
+                        </p>
+
+                    </div>
+
+                    <div>
+
+                        <button
+                            class="purple"
+                            onclick="refreshInternalAlphaBacktest()"
+                            type="button"
+                        >
+                            刷新 Alpha 回测
+                        </button>
+
+                        <button
+                            class="gray"
+                            onclick="loadInternalAlphaBacktest()"
+                            type="button"
+                        >
+                            读取最新回测
+                        </button>
+
+                    </div>
+
+                </div>
+
+                <p class="research-note">
+                    这里验证曜衡内部 Alpha 综合分是否真的有预测能力。系统会按历史日期做横截面分组，比较 Top 组、Middle 组、Bottom 组的未来绝对收益、超额收益和 IC。通过回测不代表可实盘交易，只表示可以进入 forward test 或低权重辅助研究决策。
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>总体状态</p>
+                    <h2
+                        id="internalAlphaBacktestOverallStatus"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+                </div>
+
+                <div class="card">
+                    <p>可用周期</p>
+                    <h2
+                        id="internalAlphaBacktestReadyHorizons"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+                </div>
+
+                <div class="card">
+                    <p>最优周期</p>
+                    <h2 id="internalAlphaBacktestBestHorizon">
+                        --
+                    </h2>
+                </div>
+
+                <div class="card">
+                    <p>有效回测日期</p>
+                    <h2 id="internalAlphaBacktestProcessedDates">
+                        0
+                    </h2>
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>分钟线数量</p>
+                    <h2 id="internalAlphaBacktestMinuteRows">
+                        0
+                    </h2>
+                </div>
+
+                <div class="card">
+                    <p>覆盖股票数</p>
+                    <h2 id="internalAlphaBacktestSymbolCount">
+                        0
+                    </h2>
+                </div>
+
+                <div class="card">
+                    <p>可用历史日期</p>
+                    <h2 id="internalAlphaBacktestAvailableDates">
+                        0
+                    </h2>
+                </div>
+
+                <div class="card">
+                    <p>回测版本</p>
+                    <h2
+                        id="internalAlphaBacktestVersion"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    回测结论
+                </h2>
+
+                <div
+                    class="summary-box"
+                    id="internalAlphaBacktestSummary"
+                >
+
+                    <div class="summary-item">
+                        等待内部 Alpha 回测结果。
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    分周期回测表现
+                </h2>
+
+                <p class="research-note">
+                    重点看 Top - Bottom 超额收益差、Rank IC、Daily Rank IC 和可用性判断。Top 组未来超额收益持续高于 Bottom 组，才说明 Alpha 排序有研究价值。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>周期</th>
+                                <th>样本数</th>
+                                <th>有效日期</th>
+                                <th>Top 平均超额</th>
+                                <th>Bottom 平均超额</th>
+                                <th>Top-Bottom 超额</th>
+                                <th>Rank IC</th>
+                                <th>Daily Rank IC</th>
+                                <th>可用性</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="internalAlphaBacktestHorizonTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    回测未通过原因
+                </h2>
+
+                <div
+                    class="summary-box"
+                    id="internalAlphaBacktestReasons"
+                >
+
+                    <div class="summary-item">
+                        等待回测可用性判断。
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
                 <h2>
                     Alpha 研究资产列表
                 </h2>

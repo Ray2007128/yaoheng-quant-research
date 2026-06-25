@@ -8841,3 +8841,525 @@ window.addEventListener("DOMContentLoaded", () => {
 });
 
 /* === YAOHENG_RESEARCH_FOUNDATION_FRONTEND_END === */
+/* ==========================================================
+   最终内部 Alpha 回测验证展示层
+
+   目的：
+   1. 读取 /api/internal-alpha-backtest/latest。
+   2. 在“我的 Alpha 库”页面展示内部 Alpha 回测结果。
+   3. 支持手动刷新 /api/internal-alpha-backtest/refresh。
+   4. 不删除、不替换原有内部 Alpha 库、决策中心、组合仓位和市场主线逻辑。
+   ========================================================== */
+
+function internalAlphaBacktestObject(value) {
+    return (
+        value
+        &&
+        typeof value === "object"
+        &&
+        !Array.isArray(value)
+    )
+        ? value
+        : {};
+}
+
+function internalAlphaBacktestArray(value) {
+    return Array.isArray(value) ? value : [];
+}
+
+function internalAlphaBacktestNumberText(value, digits = 4) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return number.toFixed(digits);
+}
+
+function internalAlphaBacktestPctText(value, digits = 4) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return `${number.toFixed(digits)}%`;
+}
+
+function internalAlphaBacktestStatusText(value) {
+    const text = String(value || "");
+
+    if (text === "backtest_ready") {
+        return "回测可用";
+    }
+
+    if (text === "needs_more_history") {
+        return "需要更多历史";
+    }
+
+    if (text === "needs_alpha_improvement") {
+        return "需要优化 Alpha";
+    }
+
+    if (text === "not_ready") {
+        return "暂未可用";
+    }
+
+    return text || "--";
+}
+
+function internalAlphaBacktestStatusBadgeClass(value) {
+    const text = String(value || "");
+
+    if (text === "backtest_ready") {
+        return "green";
+    }
+
+    if (text === "needs_more_history") {
+        return "amber";
+    }
+
+    if (text === "needs_alpha_improvement") {
+        return "red";
+    }
+
+    if (text === "not_ready") {
+        return "amber";
+    }
+
+    return "blue";
+}
+
+function internalAlphaBacktestReadyHorizonsText(value) {
+    const rows = internalAlphaBacktestArray(value);
+
+    if (!rows.length) {
+        return "--";
+    }
+
+    return rows
+        .map(item => `${item}D`)
+        .join(" / ");
+}
+
+function internalAlphaBacktestExtractReport(data) {
+    if (
+        data
+        &&
+        data.backtest
+        &&
+        typeof data.backtest === "object"
+    ) {
+        return data.backtest;
+    }
+
+    return data || {};
+}
+
+function internalAlphaBacktestRenderEmpty(message) {
+    setText(
+        "internalAlphaBacktestMessage",
+        `状态：${message || "等待内部 Alpha 回测结果"}`
+    );
+
+    setText(
+        "internalAlphaBacktestGeneratedAt",
+        "最近回测时间：--"
+    );
+
+    setText(
+        "internalAlphaBacktestOverallStatus",
+        "--"
+    );
+
+    setText(
+        "internalAlphaBacktestReadyHorizons",
+        "--"
+    );
+
+    setText(
+        "internalAlphaBacktestBestHorizon",
+        "--"
+    );
+
+    setText(
+        "internalAlphaBacktestProcessedDates",
+        "0"
+    );
+
+    setText(
+        "internalAlphaBacktestMinuteRows",
+        "0"
+    );
+
+    setText(
+        "internalAlphaBacktestSymbolCount",
+        "0"
+    );
+
+    setText(
+        "internalAlphaBacktestAvailableDates",
+        "0"
+    );
+
+    setText(
+        "internalAlphaBacktestVersion",
+        "--"
+    );
+
+    const summaryBox = document.getElementById("internalAlphaBacktestSummary");
+
+    if (summaryBox) {
+        summaryBox.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "等待内部 Alpha 回测结果。")}
+            </div>
+        `;
+    }
+
+    const table = document.getElementById("internalAlphaBacktestHorizonTable");
+
+    if (table) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="9">
+                    ${esc(message || "暂无内部 Alpha 回测结果。")}
+                </td>
+            </tr>
+        `;
+    }
+
+    const reasons = document.getElementById("internalAlphaBacktestReasons");
+
+    if (reasons) {
+        reasons.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "等待回测可用性判断。")}
+            </div>
+        `;
+    }
+}
+
+function renderInternalAlphaBacktestSummary(report, data) {
+    const summary = internalAlphaBacktestObject(report.summary);
+    const dataSummary = internalAlphaBacktestObject(report.data_summary);
+
+    setText(
+        "internalAlphaBacktestMessage",
+        `状态：${data.message || report.message || "内部 Alpha 回测报告读取成功"}`
+        + ` ｜ 来源：${data.from_cache ? "缓存" : "实时生成"}`
+        + ` ｜ 版本：${report.module_version || "--"}`
+    );
+
+    setText(
+        "internalAlphaBacktestGeneratedAt",
+        `最近回测时间：${friendlyTime(report.generated_at, "--")}`
+    );
+
+    const statusElement = document.getElementById("internalAlphaBacktestOverallStatus");
+
+    if (statusElement) {
+        statusElement.innerHTML = `
+            <span class="badge ${internalAlphaBacktestStatusBadgeClass(summary.overall_status)}">
+                ${esc(internalAlphaBacktestStatusText(summary.overall_status))}
+            </span>
+        `;
+    }
+
+    setText(
+        "internalAlphaBacktestReadyHorizons",
+        internalAlphaBacktestReadyHorizonsText(summary.ready_horizons)
+    );
+
+    setText(
+        "internalAlphaBacktestBestHorizon",
+        summary.best_horizon
+            ? `${summary.best_horizon}D`
+            : "--"
+    );
+
+    setText(
+        "internalAlphaBacktestProcessedDates",
+        dataSummary.processed_dates ?? 0
+    );
+
+    setText(
+        "internalAlphaBacktestMinuteRows",
+        dataSummary.minute_row_count ?? 0
+    );
+
+    setText(
+        "internalAlphaBacktestSymbolCount",
+        dataSummary.symbol_count ?? 0
+    );
+
+    setText(
+        "internalAlphaBacktestAvailableDates",
+        dataSummary.available_dates ?? 0
+    );
+
+    setText(
+        "internalAlphaBacktestVersion",
+        report.module_version || "--"
+    );
+
+    const summaryBox = document.getElementById("internalAlphaBacktestSummary");
+
+    if (!summaryBox) {
+        return;
+    }
+
+    summaryBox.innerHTML = `
+        <div class="summary-item">
+            <strong>总体状态</strong>：
+            ${esc(internalAlphaBacktestStatusText(summary.overall_status))}
+            ｜ 可用周期 ${esc(internalAlphaBacktestReadyHorizonsText(summary.ready_horizons))}
+            ｜ 最优周期 ${esc(summary.best_horizon || "--")}D
+        </div>
+
+        <div class="summary-item">
+            <strong>研究结论</strong>：
+            ${esc(summary.research_note || "--")}
+        </div>
+
+        <div class="summary-item">
+            <strong>数据基础</strong>：
+            股票 ${esc(dataSummary.symbol_count ?? 0)} 只
+            ｜ 分钟线 ${esc(dataSummary.minute_row_count ?? 0)} 条
+            ｜ 可用历史日期 ${esc(dataSummary.available_dates ?? 0)}
+            ｜ 实际计算日期 ${esc(dataSummary.processed_dates ?? 0)}
+        </div>
+    `;
+}
+
+function renderInternalAlphaBacktestHorizonTable(report) {
+    const table = document.getElementById("internalAlphaBacktestHorizonTable");
+
+    if (!table) {
+        return;
+    }
+
+    const horizons = internalAlphaBacktestObject(report.horizons);
+    const rows = Object.entries(horizons);
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="9">
+                    当前回测报告没有分周期结果。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.forEach(([horizon, item]) => {
+        const bucket = internalAlphaBacktestObject(item.bucket_summary);
+        const top = internalAlphaBacktestObject(bucket.top_score_group);
+        const bottom = internalAlphaBacktestObject(bucket.bottom_score_group);
+        const correlations = internalAlphaBacktestObject(item.alpha_correlations);
+        const composite = internalAlphaBacktestObject(correlations.YAOHENG_COMPOSITE_SCORE);
+        const dailyIc = internalAlphaBacktestObject(item.ic_by_date_summary);
+        const readiness = internalAlphaBacktestObject(item.readiness);
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(horizon)}D</strong>
+                </td>
+
+                <td>
+                    ${esc(bucket.sample_count ?? 0)}
+                </td>
+
+                <td>
+                    ${esc(bucket.effective_date_count ?? 0)}
+                </td>
+
+                <td>
+                    ${esc(internalAlphaBacktestPctText(top.average_excess_return_pct))}
+                    <div class="muted-text">
+                        胜率 ${esc(internalAlphaBacktestPctText(top.excess_positive_rate_pct, 2))}
+                    </div>
+                </td>
+
+                <td>
+                    ${esc(internalAlphaBacktestPctText(bottom.average_excess_return_pct))}
+                    <div class="muted-text">
+                        胜率 ${esc(internalAlphaBacktestPctText(bottom.excess_positive_rate_pct, 2))}
+                    </div>
+                </td>
+
+                <td>
+                    <strong>
+                        ${esc(internalAlphaBacktestPctText(bucket.top_minus_bottom_excess_return_pct))}
+                    </strong>
+                </td>
+
+                <td>
+                    ${esc(internalAlphaBacktestNumberText(composite.spearman_rank_ic_excess_return, 4))}
+                    <div class="muted-text">
+                        Pearson ${esc(internalAlphaBacktestNumberText(composite.pearson_ic_excess_return, 4))}
+                    </div>
+                </td>
+
+                <td>
+                    ${esc(internalAlphaBacktestNumberText(dailyIc.average_daily_spearman_rank_ic_excess_return, 4))}
+                    <div class="muted-text">
+                        正差日期 ${esc(internalAlphaBacktestPctText(dailyIc.positive_spread_date_rate_pct, 2))}
+                    </div>
+                </td>
+
+                <td>
+                    <span class="badge ${internalAlphaBacktestStatusBadgeClass(readiness.status)}">
+                        ${esc(internalAlphaBacktestStatusText(readiness.status))}
+                    </span>
+                    <div class="muted-text">
+                        ${esc(readiness.suggested_action || "--")}
+                    </div>
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function renderInternalAlphaBacktestReasons(report) {
+    const target = document.getElementById("internalAlphaBacktestReasons");
+
+    if (!target) {
+        return;
+    }
+
+    const horizons = internalAlphaBacktestObject(report.horizons);
+    const rows = Object.entries(horizons);
+
+    target.innerHTML = "";
+
+    if (!rows.length) {
+        target.innerHTML = `
+            <div class="summary-item">
+                暂无分周期可用性判断。
+            </div>
+        `;
+
+        return;
+    }
+
+    let hasReason = false;
+
+    rows.forEach(([horizon, item]) => {
+        const readiness = internalAlphaBacktestObject(item.readiness);
+        const reasons = internalAlphaBacktestArray(readiness.reasons);
+
+        if (!reasons.length) {
+            target.innerHTML += `
+                <div class="summary-item">
+                    <strong>${esc(horizon)}D</strong>：
+                    ${esc(internalAlphaBacktestStatusText(readiness.status))}
+                    ｜ ${esc(readiness.suggested_action || "暂无额外原因")}
+                </div>
+            `;
+            return;
+        }
+
+        hasReason = true;
+
+        target.innerHTML += `
+            <div class="summary-item">
+                <strong>${esc(horizon)}D 未通过原因</strong>：
+                ${reasons.map(item => esc(item)).join("；")}
+            </div>
+        `;
+    });
+
+    if (!hasReason) {
+        target.innerHTML += `
+            <div class="summary-item">
+                当前可用周期没有未通过原因。仍需继续通过 forward test 观察稳定性。
+            </div>
+        `;
+    }
+}
+
+function renderInternalAlphaBacktest(data) {
+    const panelExists = document.getElementById("internalAlphaBacktestMessage");
+
+    if (!panelExists) {
+        return;
+    }
+
+    if (!data || data.ok === false) {
+        renderInternalAlphaBacktestEmpty(
+            data?.message || "读取内部 Alpha 回测失败。"
+        );
+
+        return;
+    }
+
+    const report = internalAlphaBacktestExtractReport(data);
+
+    if (!report || Object.keys(report).length === 0) {
+        renderInternalAlphaBacktestEmpty(
+            "内部 Alpha 回测报告为空。"
+        );
+
+        return;
+    }
+
+    renderInternalAlphaBacktestSummary(report, data);
+    renderInternalAlphaBacktestHorizonTable(report);
+    renderInternalAlphaBacktestReasons(report);
+}
+
+async function loadInternalAlphaBacktest() {
+    const data = await fetchJsonSingleFlight(
+        "/api/internal-alpha-backtest/latest",
+        {
+            timeoutMs: 90000
+        }
+    );
+
+    renderInternalAlphaBacktest(data);
+}
+
+async function refreshInternalAlphaBacktest() {
+    await runAdminAction("/api/internal-alpha-backtest/refresh", async () => {
+        const data = await fetchAdminJson(
+            "/api/internal-alpha-backtest/refresh",
+            {
+                method: "POST",
+                timeoutMs: 180000
+            }
+        );
+
+        alert(data.message || "内部 Alpha 回测刷新请求已完成");
+
+        renderInternalAlphaBacktest(data);
+
+        return data;
+    });
+}
+
+const showViewBeforeInternalAlphaBacktest = showView;
+
+showView = function(name, element) {
+    showViewBeforeInternalAlphaBacktest(name, element);
+
+    if (name === "internal-alpha-library") {
+        loadInternalAlphaBacktest().catch(error => {
+            console.error("内部 Alpha 回测加载异常：", error);
+        });
+    }
+};
+
+window.addEventListener("DOMContentLoaded", () => {
+    loadInternalAlphaBacktest().catch(error => {
+        console.error("内部 Alpha 回测初始化异常：", error);
+    });
+
+    scheduleSafeInterval(loadInternalAlphaBacktest, 180000);
+});
