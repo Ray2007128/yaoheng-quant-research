@@ -9876,7 +9876,7 @@ function yhCreateLanguageSelectorModal() {
                 color: #4b5563;
                 margin-bottom: 22px;
             ">
-                中文模式用于日常研究；English mode is designed for UK applications, interviews and external project demos.
+                请选择本次使用的界面语言。
             </div>
 
             <div style="
@@ -9890,10 +9890,11 @@ function yhCreateLanguageSelectorModal() {
                     style="
                         border: 1px solid #d1d5db;
                         background: #f9fafb;
+                        color: #111827;
                         border-radius: 14px;
                         padding: 16px;
                         font-size: 16px;
-                        font-weight: 700;
+                        font-weight: 800;
                         cursor: pointer;
                     "
                 >
@@ -9910,7 +9911,7 @@ function yhCreateLanguageSelectorModal() {
                         border-radius: 14px;
                         padding: 16px;
                         font-size: 16px;
-                        font-weight: 700;
+                        font-weight: 800;
                         cursor: pointer;
                     "
                 >
@@ -9923,7 +9924,7 @@ function yhCreateLanguageSelectorModal() {
                 font-size: 12px;
                 color: #6b7280;
             ">
-                You can switch language later using the language button on the page.
+                之后可以通过页面右下角按钮切换语言。
             </div>
         </div>
     `;
