@@ -10012,3 +10012,711 @@ window.addEventListener("DOMContentLoaded", () => {
 
     yhApplyLanguage();
 });
+
+/* === YAOHENG_ALPHA_FORWARD_TRACKER_UI_V2_START === */
+/* ==========================================================
+   Alpha Forward Tracker 前端展示增强层 v2
+
+   目的：
+   1. 兼容新版 alpha_forward_tracker.py 输出。
+   2. 把 tasks 内嵌 observations 展平成观察记录表。
+   3. 展示 pending / completed / due / price coverage。
+   4. 不删除、不替换原有研究基础设施、内部 Alpha 库和回测页面逻辑。
+   ========================================================== */
+
+function alphaForwardV2Array(value) {
+    return Array.isArray(value) ? value : [];
+}
+
+function alphaForwardV2Object(value) {
+    return (
+        value
+        &&
+        typeof value === "object"
+        &&
+        !Array.isArray(value)
+    )
+        ? value
+        : {};
+}
+
+function alphaForwardV2NumberText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return number.toFixed(digits);
+}
+
+function alphaForwardV2PctText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return `${number.toFixed(digits)}%`;
+}
+
+function alphaForwardV2ExtractPayload(data) {
+    if (
+        data
+        &&
+        data.alpha_forward_tracker
+        &&
+        typeof data.alpha_forward_tracker === "object"
+    ) {
+        return data.alpha_forward_tracker;
+    }
+
+    if (
+        data
+        &&
+        data.forward_tracker
+        &&
+        typeof data.forward_tracker === "object"
+    ) {
+        return data.forward_tracker;
+    }
+
+    return data || {};
+}
+
+function alphaForwardV2ExtractDueRows(dueData) {
+    const duePayload = alphaForwardV2ExtractPayload(dueData);
+
+    const candidates = [
+        duePayload.rows,
+        duePayload.due_observations,
+        duePayload.observations,
+        duePayload.items
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function alphaForwardV2FlattenObservations(payload) {
+    const directRows = [];
+
+    [
+        payload.observations,
+        payload.rows,
+        payload.items,
+        payload.due_observations
+    ].forEach(value => {
+        alphaForwardV2Array(value).forEach(item => {
+            if (
+                item
+                &&
+                typeof item === "object"
+                &&
+                (
+                    item.observation_id
+                    ||
+                    item.symbol
+                    ||
+                    item.horizon_days
+                )
+            ) {
+                directRows.push(item);
+            }
+        });
+    });
+
+    if (directRows.length) {
+        return directRows;
+    }
+
+    const output = [];
+
+    alphaForwardV2Array(payload.tasks).forEach(task => {
+        const taskMeta = {
+            alpha_id:
+                task.alpha_id
+                ||
+                task.id
+                ||
+                "--",
+
+            alpha_name:
+                task.alpha_name
+                ||
+                task.name
+                ||
+                "--",
+
+            source:
+                task.source
+                ||
+                "--",
+
+            category:
+                task.category
+                ||
+                "--",
+
+            strategy_module:
+                task.strategy_module
+                ||
+                task.module
+                ||
+                "--",
+
+            status:
+                task.status
+                ||
+                "--",
+
+            expected_edge:
+                task.expected_edge
+                ||
+                "--",
+
+            where_it_works:
+                task.where_it_works
+                ||
+                "--"
+        };
+
+        alphaForwardV2Array(task.observations).forEach(obs => {
+            output.push({
+                ...taskMeta,
+                ...(obs || {})
+            });
+        });
+    });
+
+    return output;
+}
+
+function alphaForwardV2TaskRows(payload) {
+    const rows = alphaForwardV2Array(payload.tasks);
+
+    if (rows.length) {
+        return rows;
+    }
+
+    return [];
+}
+
+function alphaForwardV2StatusText(value) {
+    const text = String(value || "");
+
+    if (text === "pending") {
+        return "等待复盘";
+    }
+
+    if (text === "completed") {
+        return "已完成";
+    }
+
+    if (text === "pending_due_review") {
+        return "到期待复盘";
+    }
+
+    if (text === "waiting_for_due_review") {
+        return "等待到期";
+    }
+
+    if (text === "missing_price_data") {
+        return "缺少价格";
+    }
+
+    if (text === "not_due_yet") {
+        return "未到期";
+    }
+
+    if (text === "ready") {
+        return "可观察";
+    }
+
+    return text || "--";
+}
+
+function alphaForwardV2StatusBadgeClass(value, dueDate) {
+    const text = String(value || "");
+
+    if (
+        text === "completed"
+        ||
+        text === "ready"
+    ) {
+        return "green";
+    }
+
+    if (
+        text === "pending_due_review"
+        ||
+        text === "pending"
+    ) {
+        const due = new Date(dueDate || "");
+        const now = new Date();
+
+        if (
+            !Number.isNaN(due.getTime())
+            &&
+            due <= now
+        ) {
+            return "amber";
+        }
+
+        return "blue";
+    }
+
+    if (
+        text === "missing_price_data"
+        ||
+        text === "failed"
+    ) {
+        return "red";
+    }
+
+    if (
+        text === "not_due_yet"
+        ||
+        text === "waiting_for_due_review"
+    ) {
+        return "blue";
+    }
+
+    return "purple";
+}
+
+function alphaForwardV2CompletionSummaryText(summary) {
+    const counts = (
+        summary.completion_status_counts
+        ||
+        summary.result_status_counts
+        ||
+        {}
+    );
+
+    const entries = Object.entries(counts);
+
+    if (!entries.length) {
+        return "完成状态：暂无统计";
+    }
+
+    return "完成状态：" + entries.map(([key, value]) => {
+        return `${alphaForwardV2StatusText(key)} ${value}`;
+    }).join(" ｜ ");
+}
+
+function alphaForwardV2PriceCoverageText(summary) {
+    const priceRows = (
+        summary.price_row_count
+        ??
+        summary.price_rows
+        ??
+        "--"
+    );
+
+    const priceSymbols = (
+        summary.price_symbol_count
+        ??
+        summary.price_symbols
+        ??
+        "--"
+    );
+
+    const withEntry = (
+        summary.with_entry_price_count
+        ??
+        "--"
+    );
+
+    const missingEntry = (
+        summary.missing_entry_price_count
+        ??
+        "--"
+    );
+
+    return `价格覆盖：价格行 ${priceRows} ｜ 价格股票 ${priceSymbols} ｜ 有入场价 ${withEntry} ｜ 缺入场价 ${missingEntry}`;
+}
+
+function alphaForwardV2ResultText(item) {
+    const resultReturn = (
+        item.result_return_pct
+        ??
+        item.actual_return_pct
+    );
+
+    const benchmarkReturn = (
+        item.benchmark_return_pct
+        ??
+        item.spy_return_pct
+        ??
+        item.qqq_return_pct
+    );
+
+    const excessReturn = (
+        item.excess_return_pct
+        ??
+        item.alpha_excess_return_pct
+    );
+
+    const resultParts = [];
+
+    if (
+        resultReturn !== null
+        &&
+        resultReturn !== undefined
+    ) {
+        resultParts.push(`收益 ${alphaForwardV2PctText(resultReturn)}`);
+    }
+
+    if (
+        benchmarkReturn !== null
+        &&
+        benchmarkReturn !== undefined
+    ) {
+        resultParts.push(`基准 ${alphaForwardV2PctText(benchmarkReturn)}`);
+    }
+
+    if (
+        excessReturn !== null
+        &&
+        excessReturn !== undefined
+    ) {
+        resultParts.push(`超额 ${alphaForwardV2PctText(excessReturn)}`);
+    }
+
+    if (!resultParts.length) {
+        return item.result_message || "等待到期复盘";
+    }
+
+    return resultParts.join(" ｜ ");
+}
+
+function alphaForwardV2RenderTaskPreview(payload) {
+    const target = document.getElementById("alphaForwardTrackerTaskPreview");
+
+    if (!target) {
+        return;
+    }
+
+    const tasks = alphaForwardV2TaskRows(payload);
+
+    target.innerHTML = "";
+
+    if (!tasks.length) {
+        target.innerHTML = `
+            <div class="summary-item">
+                暂无 Alpha forward task 预览。
+            </div>
+        `;
+
+        return;
+    }
+
+    tasks.slice(0, 12).forEach(task => {
+        const symbols = alphaForwardV2Array(task.candidate_symbols)
+            .slice(0, 8)
+            .join(" / ");
+
+        const observationCount = alphaForwardV2Array(task.observations).length;
+
+        target.innerHTML += `
+            <div class="summary-item">
+                <strong>${esc(task.alpha_id || "--")}</strong>
+                ｜ ${esc(task.alpha_name || task.name || "--")}
+                ｜ ${esc(task.strategy_module || "--")}
+                ｜ obs ${esc(observationCount)}
+                <div class="muted-text">
+                    ${esc(symbols || "--")}
+                </div>
+            </div>
+        `;
+    });
+}
+
+function renderAlphaForwardTracker(latestData, dueData) {
+    const payload = alphaForwardV2ExtractPayload(latestData);
+    const duePayload = alphaForwardV2ExtractPayload(dueData);
+
+    if (
+        !payload
+        ||
+        payload.ok === false
+        ||
+        Object.keys(payload).length === 0
+    ) {
+        renderAlphaForwardTrackerEmpty(
+            payload?.message
+            ||
+            latestData?.message
+            ||
+            "读取 Alpha forward tracker 失败。"
+        );
+
+        return;
+    }
+
+    const summary = alphaForwardV2Object(payload.summary);
+    const allObservationRows = alphaForwardV2FlattenObservations(payload);
+    const dueRows = alphaForwardV2ExtractDueRows(duePayload);
+
+    const displayRows = dueRows.length
+        ? dueRows
+        : allObservationRows;
+
+    const table = document.getElementById("alphaForwardTrackerTable");
+
+    const taskCount = (
+        summary.task_count
+        ??
+        alphaForwardV2TaskRows(payload).length
+    );
+
+    const observationCount = (
+        summary.observation_count
+        ??
+        allObservationRows.length
+    );
+
+    const pendingCount = (
+        summary.pending_observation_count
+        ??
+        summary.pending_count
+        ??
+        allObservationRows.filter(item => {
+            return String(item.result_status || "") === "pending";
+        }).length
+    );
+
+    const completedCount = (
+        summary.completed_observation_count
+        ??
+        summary.completed_count
+        ??
+        allObservationRows.filter(item => {
+            return String(item.result_status || "") === "completed";
+        }).length
+    );
+
+    const dueCount = (
+        duePayload.due_observation_count
+        ??
+        dueRows.length
+    );
+
+    setText(
+        "alphaForwardTrackerMessage",
+        `状态：${payload.message || latestData.message || "Alpha forward test 台账读取成功"}`
+        + ` ｜ 任务 ${taskCount}`
+        + ` ｜ 观察 ${observationCount}`
+        + ` ｜ 等待 ${pendingCount}`
+        + ` ｜ 已完成 ${completedCount}`
+        + ` ｜ 到期 ${dueCount}`
+    );
+
+    setText(
+        "alphaForwardTrackerGeneratedAt",
+        `最近生成时间：${friendlyTime(payload.generated_at, "--")}`
+        + ` ｜ ${alphaForwardV2CompletionSummaryText(summary)}`
+        + ` ｜ ${alphaForwardV2PriceCoverageText(summary)}`
+    );
+
+    setText(
+        "alphaForwardTaskCount",
+        taskCount
+    );
+
+    setText(
+        "alphaForwardObservationCount",
+        observationCount
+    );
+
+    setText(
+        "alphaForwardPendingCount",
+        pendingCount
+    );
+
+    setText(
+        "alphaForwardDueCount",
+        dueCount
+    );
+
+    setText(
+        "alphaForwardCompletedCount",
+        completedCount
+    );
+
+    setText(
+        "alphaForwardPriceRowCount",
+        summary.price_row_count ?? summary.price_rows ?? "--"
+    );
+
+    setText(
+        "alphaForwardPriceSymbolCount",
+        summary.price_symbol_count ?? summary.price_symbols ?? "--"
+    );
+
+    const detailBox = document.getElementById("alphaForwardTrackerDetail");
+
+    if (detailBox) {
+        detailBox.innerHTML = `
+            <div class="summary-item">
+                ${esc(alphaForwardV2CompletionSummaryText(summary))}
+            </div>
+            <div class="summary-item">
+                ${esc(alphaForwardV2PriceCoverageText(summary))}
+            </div>
+            <div class="summary-item">
+                说明：Forward Test 只记录纸面观察和到期复盘，不执行真实交易。已完成观察会显示真实/基准/超额收益；未完成观察显示等待复盘。
+            </div>
+        `;
+    }
+
+    alphaForwardV2RenderTaskPreview(payload);
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    if (!displayRows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="10">
+                    暂无可展示的 forward test 观察记录。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    displayRows
+        .slice(0, 180)
+        .forEach(item => {
+            const resultStatus = (
+                item.result_status
+                ||
+                item.completion_status
+                ||
+                item.status
+                ||
+                "--"
+            );
+
+            const statusClass = alphaForwardV2StatusBadgeClass(
+                resultStatus,
+                item.due_date
+            );
+
+            table.innerHTML += `
+                <tr>
+                    <td>
+                        <strong>${esc(item.alpha_id || item.id || "--")}</strong>
+                        <div class="muted-text">
+                            ${esc(item.strategy_module || item.category || "--")}
+                        </div>
+                    </td>
+
+                    <td>
+                        ${esc(item.alpha_name || item.name || "--")}
+                        <div class="muted-text">
+                            ${esc(item.source || "--")}
+                        </div>
+                    </td>
+
+                    <td>
+                        <strong>${esc(item.symbol || item.benchmark_symbol || "--")}</strong>
+                    </td>
+
+                    <td>
+                        ${esc(item.horizon_days ?? item.horizon ?? "--")}D
+                    </td>
+
+                    <td>
+                        ${esc(friendlyTime(item.observation_date || item.created_at, "--"))}
+                    </td>
+
+                    <td>
+                        ${esc(friendlyTime(item.due_date || item.review_date, "--"))}
+                    </td>
+
+                    <td>
+                        <span class="badge ${statusClass}">
+                            ${esc(alphaForwardV2StatusText(resultStatus))}
+                        </span>
+                    </td>
+
+                    <td>
+                        ${esc(alphaForwardV2NumberText(item.entry_price, 2))}
+                    </td>
+
+                    <td>
+                        ${esc(alphaForwardV2ResultText(item))}
+                    </td>
+
+                    <td class="expr">
+                        ${esc(
+                            item.expected_edge
+                            ||
+                            item.where_it_works
+                            ||
+                            item.result_message
+                            ||
+                            item.notes
+                            ||
+                            "--"
+                        )}
+                    </td>
+                </tr>
+            `;
+        });
+}
+
+async function loadResearchFoundation() {
+    const [
+        dataQualityData,
+        alphaIdeaData,
+        alphaForwardData,
+        alphaForwardDueData
+    ] = await Promise.all([
+        fetchJsonSingleFlight(
+            "/api/data-quality/latest",
+            {
+                timeoutMs: 90000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/alpha-idea-library/latest",
+            {
+                timeoutMs: 90000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/alpha-forward-tracker/latest",
+            {
+                timeoutMs: 90000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/alpha-forward-tracker/due",
+            {
+                timeoutMs: 90000
+            }
+        )
+    ]);
+
+    renderDataQuality(dataQualityData);
+    renderAlphaIdeaLibrary(alphaIdeaData);
+    renderAlphaForwardTracker(alphaForwardData, alphaForwardDueData);
+}
+/* === YAOHENG_ALPHA_FORWARD_TRACKER_UI_V2_END === */
+
