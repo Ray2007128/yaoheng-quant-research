@@ -6,12 +6,13 @@
 2. 每天读取 alpha_idea_library.py 生成的候选 Alpha。
 3. 对 can_forward_test_now=True 的 Alpha 生成观察任务。
 4. 记录 Alpha 当前状态、推荐占位、检查周期、未来 1/5/20 日待复盘节点。
-5. 后续接入 market snapshot / historical bars 后，再计算真实 forward return、相对 SPY/QQQ/主题的超额收益。
+5. 到期后读取本地历史分钟线聚合日线，自动回填真实 forward return。
+6. 计算相对 SPY / QQQ benchmark 的平均超额收益。
 
 设计原则：
 - 研究模拟使用，不执行真实交易。
 - 不直接影响决策中心和模拟持仓。
-- 不伪造收益；第一版只建立跟踪台账和待检查任务。
+- 不伪造收益；没有足够价格数据时保持 pending 或标记 missing_price。
 - 不依赖 pandas，避免新增 Railway 依赖。
 """
 
@@ -25,7 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
-MODULE_VERSION = "1.0.0"
+MODULE_VERSION = "1.1.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -36,12 +37,18 @@ LATEST_FORWARD_FILE = FORWARD_DIR / "alpha_forward_tracker_latest.json"
 
 ALPHA_IDEA_FILE = DATA_DIR / "alpha_idea_library" / "alpha_idea_library_latest.json"
 DATA_QUALITY_FILE = DATA_DIR / "data_quality" / "data_quality_latest.json"
+
 MARKET_SNAPSHOT_FILE_CANDIDATES = [
     DATA_DIR / "market_snapshot_latest.json",
     DATA_DIR / "market" / "market_snapshot_latest.json",
     DATA_DIR / "signals" / "market_signal_latest.json",
     DATA_DIR / "signal_store" / "latest.json",
 ]
+
+try:
+    import historical_research
+except Exception:
+    historical_research = None
 
 
 @dataclass
@@ -53,6 +60,9 @@ class ForwardTrackerConfig:
     allow_needs_more_history: bool = True
     allow_external_only: bool = False
     default_benchmark_symbols: List[str] = field(default_factory=lambda: ["SPY", "QQQ"])
+    max_history_files: int = 1200
+    max_rows_per_file: int = 250000
+    result_round_digits: int = 4
 
 
 @dataclass
@@ -75,9 +85,15 @@ class ForwardObservation:
     where_it_works: str
     risk_notes: List[str]
     result_status: str
+    exit_price: Optional[float] = None
+    exit_date: Optional[str] = None
+    benchmark_entry_price: Optional[float] = None
+    benchmark_exit_price: Optional[float] = None
+    benchmark_symbol_returns: Optional[Dict[str, float]] = None
     result_return_pct: Optional[float] = None
     benchmark_return_pct: Optional[float] = None
     excess_return_pct: Optional[float] = None
+    result_completed_at: Optional[str] = None
     result_message: str = "等待到期复盘"
 
 
@@ -138,6 +154,7 @@ def write_json_file(path: Path, payload: Dict[str, Any]) -> None:
 
 def append_jsonl(path: Path, payload: Dict[str, Any]) -> None:
     ensure_dirs()
+
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
 
@@ -173,6 +190,25 @@ def safe_float(value: Any) -> Optional[float]:
     return number
 
 
+def safe_int(value: Any, default: int = 0) -> int:
+    try:
+        if value in [None, "", "--"]:
+            return default
+
+        return int(value)
+    except Exception:
+        return default
+
+
+def round_number(value: Any, digits: int = 4) -> Optional[float]:
+    number = safe_float(value)
+
+    if number is None:
+        return None
+
+    return round(number, digits)
+
+
 def normalize_symbol(value: Any) -> Optional[str]:
     if value is None:
         return None
@@ -183,6 +219,7 @@ def normalize_symbol(value: Any) -> Optional[str]:
         return None
 
     allowed = []
+
     for char in text:
         if char.isalnum() or char in {".", "-", "_"}:
             allowed.append(char)
@@ -227,6 +264,7 @@ def add_calendar_days(start: date, days: int) -> date:
 
 def alpha_idea_rows() -> List[Dict[str, Any]]:
     payload = read_json_file(ALPHA_IDEA_FILE)
+
     return [
         row
         for row in as_array(payload.get("rows"))
@@ -236,6 +274,7 @@ def alpha_idea_rows() -> List[Dict[str, Any]]:
 
 def data_quality_rows() -> List[Dict[str, Any]]:
     payload = read_json_file(DATA_QUALITY_FILE)
+
     return [
         row
         for row in as_array(payload.get("rows"))
@@ -301,6 +340,7 @@ def quality_ready_symbols(limit: int = 100) -> List[str]:
     rows = data_quality_rows()
 
     scored = []
+
     for row in rows:
         symbol = normalize_symbol(row.get("symbol"))
 
@@ -320,7 +360,10 @@ def quality_ready_symbols(limit: int = 100) -> List[str]:
     return [symbol for _, _, symbol in scored[:limit]]
 
 
-def infer_candidate_symbols_for_alpha(alpha: Dict[str, Any], config: ForwardTrackerConfig) -> List[str]:
+def infer_candidate_symbols_for_alpha(
+    alpha: Dict[str, Any],
+    config: ForwardTrackerConfig,
+) -> List[str]:
     explicit_symbols = []
 
     for key in ["symbols", "candidate_symbols", "universe", "tickers"]:
@@ -330,9 +373,12 @@ def infer_candidate_symbols_for_alpha(alpha: Dict[str, Any], config: ForwardTrac
             explicit_symbols.extend(value)
 
         if isinstance(value, str):
-            explicit_symbols.extend(value.replace("/", ",").replace(";", ",").split(","))
+            explicit_symbols.extend(
+                value.replace("/", ",").replace(";", ",").split(",")
+            )
 
     normalized = []
+
     for value in explicit_symbols:
         symbol = normalize_symbol(value)
 
@@ -340,7 +386,7 @@ def infer_candidate_symbols_for_alpha(alpha: Dict[str, Any], config: ForwardTrac
             normalized.append(symbol)
 
     if normalized:
-        return normalized[:config.max_symbols_per_alpha]
+        return normalized[: config.max_symbols_per_alpha]
 
     ready_symbols = quality_ready_symbols(limit=80)
 
@@ -373,7 +419,8 @@ def infer_candidate_symbols_for_alpha(alpha: Dict[str, Any], config: ForwardTrac
 
         selected = [symbol for symbol in preferred if symbol in ready_symbols]
         selected.extend([symbol for symbol in ready_symbols if symbol not in selected])
-        return selected[:config.max_symbols_per_alpha]
+
+        return selected[: config.max_symbols_per_alpha]
 
     if "趋势" in category or "动量" in category or "趋势" in module:
         preferred = [
@@ -389,12 +436,16 @@ def infer_candidate_symbols_for_alpha(alpha: Dict[str, Any], config: ForwardTrac
 
         selected = [symbol for symbol in preferred if symbol in ready_symbols]
         selected.extend([symbol for symbol in ready_symbols if symbol not in selected])
-        return selected[:config.max_symbols_per_alpha]
 
-    return ready_symbols[:config.max_symbols_per_alpha]
+        return selected[: config.max_symbols_per_alpha]
+
+    return ready_symbols[: config.max_symbols_per_alpha]
 
 
-def should_track_alpha(alpha: Dict[str, Any], config: ForwardTrackerConfig) -> Tuple[bool, str]:
+def should_track_alpha(
+    alpha: Dict[str, Any],
+    config: ForwardTrackerConfig,
+) -> Tuple[bool, str]:
     priority = int(alpha.get("priority", 0) or 0)
 
     if priority < config.min_priority:
@@ -443,6 +494,7 @@ def make_observations(
     status = clean_text(alpha.get("status"), "--")
     expected_edge = clean_text(alpha.get("expected_edge"), "--")
     where_it_works = clean_text(alpha.get("where_it_works"), "--")
+
     risk_notes = [
         clean_text(item)
         for item in as_array(alpha.get("risk_notes"))
@@ -479,10 +531,7 @@ def make_observations(
                     where_it_works=where_it_works,
                     risk_notes=risk_notes,
                     result_status="pending",
-                    result_message=(
-                        "等待到期复盘；第一版仅建立观察台账，"
-                        "后续接入历史价格后计算 Alpha forward return"
-                    ),
+                    result_message="等待到期复盘；到期后自动读取历史价格计算 forward return",
                 )
             )
 
@@ -555,6 +604,756 @@ def load_existing_latest() -> Dict[str, Any]:
     return read_json_file(LATEST_FORWARD_FILE)
 
 
+def task_to_dict(task: AlphaForwardTask) -> Dict[str, Any]:
+    return {
+        **asdict(task),
+        "observations": [
+            asdict(obs)
+            for obs in task.observations
+        ],
+    }
+
+
+def normalize_observation_dict(obs: Dict[str, Any]) -> Dict[str, Any]:
+    result = dict(obs)
+
+    result.setdefault("exit_price", None)
+    result.setdefault("exit_date", None)
+    result.setdefault("benchmark_entry_price", None)
+    result.setdefault("benchmark_exit_price", None)
+    result.setdefault("benchmark_symbol_returns", None)
+    result.setdefault("result_completed_at", None)
+    result.setdefault("result_message", "等待到期复盘")
+
+    if not result.get("result_status"):
+        result["result_status"] = "pending"
+
+    return result
+
+
+def merge_existing_and_new_tasks(
+    existing_payload: Dict[str, Any],
+    new_tasks: List[AlphaForwardTask],
+) -> List[Dict[str, Any]]:
+    task_map: Dict[str, Dict[str, Any]] = {}
+
+    for task in as_array(existing_payload.get("tasks")):
+        if not isinstance(task, dict):
+            continue
+
+        alpha_id = clean_text(task.get("alpha_id"), "")
+
+        if not alpha_id:
+            continue
+
+        clean_task = dict(task)
+        clean_task["observations"] = [
+            normalize_observation_dict(obs)
+            for obs in as_array(task.get("observations"))
+            if isinstance(obs, dict) and obs.get("observation_id")
+        ]
+
+        task_map[alpha_id] = clean_task
+
+    for task in new_tasks:
+        task_dict = task_to_dict(task)
+        alpha_id = clean_text(task_dict.get("alpha_id"), "")
+
+        if not alpha_id:
+            continue
+
+        existing_task = task_map.get(alpha_id)
+
+        if existing_task is None:
+            task_map[alpha_id] = task_dict
+            continue
+
+        existing_obs_by_id = {
+            obs.get("observation_id"): normalize_observation_dict(obs)
+            for obs in as_array(existing_task.get("observations"))
+            if isinstance(obs, dict) and obs.get("observation_id")
+        }
+
+        for new_obs in as_array(task_dict.get("observations")):
+            if not isinstance(new_obs, dict):
+                continue
+
+            obs_id = new_obs.get("observation_id")
+
+            if not obs_id:
+                continue
+
+            if obs_id not in existing_obs_by_id:
+                existing_obs_by_id[obs_id] = normalize_observation_dict(new_obs)
+                continue
+
+            existing_obs = existing_obs_by_id[obs_id]
+
+            if existing_obs.get("entry_price") is None and new_obs.get("entry_price") is not None:
+                existing_obs["entry_price"] = new_obs.get("entry_price")
+
+        updated_task = dict(existing_task)
+
+        for key, value in task_dict.items():
+            if key == "observations":
+                continue
+
+            if value not in [None, "", "--", []]:
+                updated_task[key] = value
+
+        updated_task["observations"] = list(existing_obs_by_id.values())
+        task_map[alpha_id] = updated_task
+
+    tasks = list(task_map.values())
+
+    tasks.sort(
+        key=lambda item: (
+            item.get("status") != "needs_more_history",
+            -safe_int(item.get("priority"), 0),
+            clean_text(item.get("strategy_module"), ""),
+            clean_text(item.get("alpha_name"), ""),
+        )
+    )
+
+    return tasks
+
+
+def raw_bars_dir() -> Path:
+    if historical_research is not None and hasattr(historical_research, "RAW_BARS_DIR"):
+        return Path(getattr(historical_research, "RAW_BARS_DIR"))
+
+    return DATA_DIR / "raw_bars"
+
+
+def parse_bar_datetime(row: Dict[str, Any]) -> Optional[datetime]:
+    candidates = [
+        row.get("timestamp"),
+        row.get("time"),
+        row.get("t"),
+        row.get("datetime"),
+        row.get("date"),
+    ]
+
+    for value in candidates:
+        if value in [None, "", "--"]:
+            continue
+
+        text = str(value).strip()
+
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except Exception:
+            pass
+
+        try:
+            return datetime.strptime(text[:19], "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            pass
+
+        try:
+            return datetime.strptime(text[:10], "%Y-%m-%d")
+        except Exception:
+            pass
+
+    return None
+
+
+def extract_bar_symbol(row: Dict[str, Any], fallback_symbol: Optional[str] = None) -> Optional[str]:
+    return normalize_symbol(
+        row.get("symbol")
+        or row.get("ticker")
+        or row.get("S")
+        or row.get("s")
+        or fallback_symbol
+    )
+
+
+def infer_symbol_from_path(path: Path) -> Optional[str]:
+    stem = path.stem
+
+    if not stem:
+        return None
+
+    parts = stem.replace("-", "_").split("_")
+
+    for part in parts:
+        symbol = normalize_symbol(part)
+
+        if symbol and 1 <= len(symbol) <= 8:
+            return symbol
+
+    return normalize_symbol(stem)
+
+
+def update_daily_bucket_fallback(
+    daily_data: Dict[str, Dict[str, Dict[str, Any]]],
+    row: Dict[str, Any],
+    fallback_symbol: Optional[str] = None,
+) -> None:
+    symbol = extract_bar_symbol(row, fallback_symbol=fallback_symbol)
+
+    if not symbol:
+        return
+
+    bar_time = parse_bar_datetime(row)
+
+    if bar_time is None:
+        return
+
+    day = bar_time.date().isoformat()
+
+    open_price = safe_float(row.get("open") or row.get("o"))
+    high_price = safe_float(row.get("high") or row.get("h"))
+    low_price = safe_float(row.get("low") or row.get("l"))
+    close_price = safe_float(row.get("close") or row.get("c") or row.get("price"))
+    volume = safe_float(row.get("volume") or row.get("v")) or 0
+
+    if close_price is None or close_price <= 0:
+        return
+
+    symbol_days = daily_data.setdefault(symbol, {})
+    bucket = symbol_days.setdefault(
+        day,
+        {
+            "date": day,
+            "symbol": symbol,
+            "open": open_price or close_price,
+            "high": high_price or close_price,
+            "low": low_price or close_price,
+            "close": close_price,
+            "volume": 0,
+            "row_count": 0,
+            "last_timestamp": "",
+        },
+    )
+
+    if bucket.get("row_count", 0) == 0:
+        bucket["open"] = open_price or close_price
+
+    bucket["high"] = max(
+        safe_float(bucket.get("high")) or close_price,
+        high_price or close_price,
+    )
+
+    bucket["low"] = min(
+        safe_float(bucket.get("low")) or close_price,
+        low_price or close_price,
+    )
+
+    previous_timestamp = clean_text(bucket.get("last_timestamp"), "")
+    current_timestamp = bar_time.isoformat()
+
+    if not previous_timestamp or current_timestamp >= previous_timestamp:
+        bucket["close"] = close_price
+        bucket["last_timestamp"] = current_timestamp
+
+    bucket["volume"] = safe_float(bucket.get("volume")) or 0
+    bucket["volume"] += volume
+    bucket["row_count"] = safe_int(bucket.get("row_count"), 0) + 1
+
+
+def load_daily_price_data(config: ForwardTrackerConfig) -> Dict[str, Any]:
+    directory = raw_bars_dir()
+
+    daily_data: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    file_count = 0
+    parsed_file_count = 0
+    row_count = 0
+
+    if not directory.exists():
+        return {
+            "ok": False,
+            "message": "历史价格目录不存在",
+            "data_directory": str(directory),
+            "daily_data": {},
+            "file_count": 0,
+            "parsed_file_count": 0,
+            "row_count": 0,
+        }
+
+    files = sorted(directory.glob("*.jsonl"))[-config.max_history_files :]
+
+    for path in files:
+        file_count += 1
+        fallback_symbol = infer_symbol_from_path(path)
+        parsed_any = False
+
+        try:
+            with path.open("r", encoding="utf-8") as handle:
+                for index, line in enumerate(handle):
+                    if index >= config.max_rows_per_file:
+                        break
+
+                    try:
+                        row = json.loads(line)
+                    except Exception:
+                        continue
+
+                    if not isinstance(row, dict):
+                        continue
+
+                    try:
+                        if historical_research is not None and hasattr(historical_research, "update_daily_bucket"):
+                            if fallback_symbol and not row.get("symbol"):
+                                row = {
+                                    **row,
+                                    "symbol": fallback_symbol,
+                                }
+
+                            historical_research.update_daily_bucket(daily_data, row)
+                        else:
+                            update_daily_bucket_fallback(daily_data, row, fallback_symbol=fallback_symbol)
+
+                        parsed_any = True
+                        row_count += 1
+
+                    except Exception:
+                        try:
+                            update_daily_bucket_fallback(daily_data, row, fallback_symbol=fallback_symbol)
+                            parsed_any = True
+                            row_count += 1
+                        except Exception:
+                            continue
+
+        except Exception:
+            continue
+
+        if parsed_any:
+            parsed_file_count += 1
+
+    return {
+        "ok": True,
+        "message": "历史价格日线聚合完成",
+        "data_directory": str(directory),
+        "daily_data": daily_data,
+        "file_count": file_count,
+        "parsed_file_count": parsed_file_count,
+        "row_count": row_count,
+        "symbol_count": len(daily_data),
+    }
+
+
+def build_symbol_date_index(
+    daily_data: Dict[str, Dict[str, Dict[str, Any]]]
+) -> Dict[str, List[str]]:
+    return {
+        symbol: sorted(day_map.keys())
+        for symbol, day_map in daily_data.items()
+    }
+
+
+def closest_date_on_or_before(
+    symbol_dates: List[str],
+    target_date: date,
+) -> Optional[str]:
+    target = target_date.isoformat()
+    eligible = [item for item in symbol_dates if item <= target]
+
+    if not eligible:
+        return None
+
+    return eligible[-1]
+
+
+def future_date_by_trading_horizon(
+    symbol_dates: List[str],
+    entry_date_text: str,
+    horizon_days: int,
+) -> Optional[str]:
+    if entry_date_text not in symbol_dates:
+        return None
+
+    entry_index = symbol_dates.index(entry_date_text)
+    exit_index = entry_index + int(horizon_days)
+
+    if exit_index >= len(symbol_dates):
+        return None
+
+    return symbol_dates[exit_index]
+
+
+def get_close_price(
+    daily_data: Dict[str, Dict[str, Dict[str, Any]]],
+    symbol: str,
+    date_text: str,
+) -> Optional[float]:
+    price = safe_float(
+        daily_data
+        .get(symbol, {})
+        .get(date_text, {})
+        .get("close")
+    )
+
+    if price is None or price <= 0:
+        return None
+
+    return price
+
+
+def calculate_symbol_forward_return(
+    symbol: str,
+    observation_date: date,
+    horizon_days: int,
+    daily_data: Dict[str, Dict[str, Dict[str, Any]]],
+    symbol_date_index: Dict[str, List[str]],
+    preferred_entry_price: Optional[float] = None,
+) -> Dict[str, Any]:
+    symbol = normalize_symbol(symbol) or ""
+
+    symbol_dates = symbol_date_index.get(symbol, [])
+
+    if not symbol_dates:
+        return {
+            "ok": False,
+            "message": "缺少该股票历史价格",
+            "symbol": symbol,
+        }
+
+    entry_date_text = closest_date_on_or_before(
+        symbol_dates=symbol_dates,
+        target_date=observation_date,
+    )
+
+    if not entry_date_text:
+        return {
+            "ok": False,
+            "message": "找不到观察日前的 entry close",
+            "symbol": symbol,
+        }
+
+    historical_entry_price = get_close_price(
+        daily_data=daily_data,
+        symbol=symbol,
+        date_text=entry_date_text,
+    )
+
+    entry_price = preferred_entry_price or historical_entry_price
+
+    if entry_price is None or entry_price <= 0:
+        return {
+            "ok": False,
+            "message": "entry price 缺失",
+            "symbol": symbol,
+            "entry_date": entry_date_text,
+        }
+
+    exit_date_text = future_date_by_trading_horizon(
+        symbol_dates=symbol_dates,
+        entry_date_text=entry_date_text,
+        horizon_days=horizon_days,
+    )
+
+    if not exit_date_text:
+        return {
+            "ok": False,
+            "message": "未来交易日不足，暂不能完成该 horizon",
+            "symbol": symbol,
+            "entry_date": entry_date_text,
+        }
+
+    exit_price = get_close_price(
+        daily_data=daily_data,
+        symbol=symbol,
+        date_text=exit_date_text,
+    )
+
+    if exit_price is None or exit_price <= 0:
+        return {
+            "ok": False,
+            "message": "exit price 缺失",
+            "symbol": symbol,
+            "entry_date": entry_date_text,
+            "exit_date": exit_date_text,
+        }
+
+    result_return_pct = (
+        (exit_price - entry_price)
+        / entry_price
+        * 100
+    )
+
+    return {
+        "ok": True,
+        "symbol": symbol,
+        "entry_date": entry_date_text,
+        "exit_date": exit_date_text,
+        "entry_price": entry_price,
+        "exit_price": exit_price,
+        "return_pct": result_return_pct,
+    }
+
+
+def calculate_benchmark_return(
+    benchmark_symbols: List[str],
+    observation_date: date,
+    horizon_days: int,
+    daily_data: Dict[str, Dict[str, Dict[str, Any]]],
+    symbol_date_index: Dict[str, List[str]],
+) -> Dict[str, Any]:
+    symbol_returns: Dict[str, float] = {}
+    entry_prices = []
+    exit_prices = []
+
+    for symbol in benchmark_symbols:
+        clean_symbol = normalize_symbol(symbol)
+
+        if not clean_symbol:
+            continue
+
+        result = calculate_symbol_forward_return(
+            symbol=clean_symbol,
+            observation_date=observation_date,
+            horizon_days=horizon_days,
+            daily_data=daily_data,
+            symbol_date_index=symbol_date_index,
+            preferred_entry_price=None,
+        )
+
+        if not result.get("ok"):
+            continue
+
+        return_pct = round_number(result.get("return_pct"), 6)
+
+        if return_pct is None:
+            continue
+
+        symbol_returns[clean_symbol] = return_pct
+
+        if result.get("entry_price") is not None:
+            entry_prices.append(safe_float(result.get("entry_price")))
+
+        if result.get("exit_price") is not None:
+            exit_prices.append(safe_float(result.get("exit_price")))
+
+    if not symbol_returns:
+        return {
+            "ok": False,
+            "message": "benchmark 价格不足",
+            "benchmark_return_pct": None,
+            "symbol_returns": {},
+        }
+
+    benchmark_return = sum(symbol_returns.values()) / len(symbol_returns)
+
+    benchmark_entry_price = (
+        sum(item for item in entry_prices if item is not None)
+        / len([item for item in entry_prices if item is not None])
+        if any(item is not None for item in entry_prices)
+        else None
+    )
+
+    benchmark_exit_price = (
+        sum(item for item in exit_prices if item is not None)
+        / len([item for item in exit_prices if item is not None])
+        if any(item is not None for item in exit_prices)
+        else None
+    )
+
+    return {
+        "ok": True,
+        "message": "benchmark return 已计算",
+        "benchmark_return_pct": benchmark_return,
+        "benchmark_entry_price": benchmark_entry_price,
+        "benchmark_exit_price": benchmark_exit_price,
+        "symbol_returns": symbol_returns,
+    }
+
+
+def complete_observation_if_due(
+    obs: Dict[str, Any],
+    daily_data: Dict[str, Dict[str, Dict[str, Any]]],
+    symbol_date_index: Dict[str, List[str]],
+    config: ForwardTrackerConfig,
+    reference_date: date,
+) -> Dict[str, Any]:
+    result = normalize_observation_dict(obs)
+
+    if result.get("result_status") == "completed":
+        return result
+
+    due = parse_date(result.get("due_date"))
+
+    if due is None:
+        result["result_status"] = "invalid"
+        result["result_message"] = "due_date 无法解析"
+        return result
+
+    if due > reference_date:
+        result["result_status"] = "pending"
+        result["result_message"] = "等待到期复盘"
+        return result
+
+    observation_date = parse_date(result.get("observation_date"))
+
+    if observation_date is None:
+        result["result_status"] = "invalid"
+        result["result_message"] = "observation_date 无法解析"
+        return result
+
+    symbol = normalize_symbol(result.get("symbol"))
+
+    if not symbol:
+        result["result_status"] = "invalid"
+        result["result_message"] = "symbol 无效"
+        return result
+
+    horizon_days = safe_int(result.get("horizon_days"), 0)
+
+    if horizon_days <= 0:
+        result["result_status"] = "invalid"
+        result["result_message"] = "horizon_days 无效"
+        return result
+
+    forward_result = calculate_symbol_forward_return(
+        symbol=symbol,
+        observation_date=observation_date,
+        horizon_days=horizon_days,
+        daily_data=daily_data,
+        symbol_date_index=symbol_date_index,
+        preferred_entry_price=safe_float(result.get("entry_price")),
+    )
+
+    if not forward_result.get("ok"):
+        result["result_status"] = "pending"
+        result["result_message"] = forward_result.get(
+            "message",
+            "价格数据不足，等待后续历史数据补齐",
+        )
+
+        return result
+
+    benchmark_result = calculate_benchmark_return(
+        benchmark_symbols=as_array(result.get("benchmark_symbols")),
+        observation_date=observation_date,
+        horizon_days=horizon_days,
+        daily_data=daily_data,
+        symbol_date_index=symbol_date_index,
+    )
+
+    result_return_pct = round_number(
+        forward_result.get("return_pct"),
+        config.result_round_digits,
+    )
+
+    benchmark_return_pct = round_number(
+        benchmark_result.get("benchmark_return_pct"),
+        config.result_round_digits,
+    )
+
+    excess_return_pct = None
+
+    if result_return_pct is not None and benchmark_return_pct is not None:
+        excess_return_pct = round_number(
+            result_return_pct - benchmark_return_pct,
+            config.result_round_digits,
+        )
+
+    result["entry_price"] = round_number(
+        forward_result.get("entry_price"),
+        6,
+    )
+
+    result["exit_price"] = round_number(
+        forward_result.get("exit_price"),
+        6,
+    )
+
+    result["exit_date"] = forward_result.get("exit_date")
+    result["result_return_pct"] = result_return_pct
+    result["benchmark_return_pct"] = benchmark_return_pct
+    result["excess_return_pct"] = excess_return_pct
+
+    result["benchmark_entry_price"] = round_number(
+        benchmark_result.get("benchmark_entry_price"),
+        6,
+    )
+
+    result["benchmark_exit_price"] = round_number(
+        benchmark_result.get("benchmark_exit_price"),
+        6,
+    )
+
+    result["benchmark_symbol_returns"] = benchmark_result.get("symbol_returns", {})
+    result["result_status"] = "completed"
+    result["result_completed_at"] = utc_now().isoformat()
+
+    if excess_return_pct is None:
+        result["result_message"] = "已完成 forward return；benchmark 不足，暂未计算超额收益"
+    else:
+        result["result_message"] = "已完成 forward return 与 benchmark excess return"
+
+    return result
+
+
+def complete_due_observations_in_tasks(
+    tasks: List[Dict[str, Any]],
+    config: ForwardTrackerConfig,
+    reference_date: Optional[date] = None,
+) -> Dict[str, Any]:
+    ref_date = reference_date or today_utc()
+
+    loaded = load_daily_price_data(config)
+
+    daily_data = loaded.get("daily_data", {}) if loaded.get("ok") else {}
+    symbol_date_index = build_symbol_date_index(daily_data)
+
+    completed_now = 0
+    pending_due_count = 0
+
+    for task in tasks:
+        observations = []
+
+        for obs in as_array(task.get("observations")):
+            if not isinstance(obs, dict):
+                continue
+
+            before_status = obs.get("result_status")
+            due = parse_date(obs.get("due_date"))
+            was_due = due is not None and due <= ref_date
+
+            updated = complete_observation_if_due(
+                obs=obs,
+                daily_data=daily_data,
+                symbol_date_index=symbol_date_index,
+                config=config,
+                reference_date=ref_date,
+            )
+
+            if before_status != "completed" and updated.get("result_status") == "completed":
+                completed_now += 1
+
+            if was_due and updated.get("result_status") == "pending":
+                pending_due_count += 1
+
+            observations.append(updated)
+
+        task["observations"] = observations
+
+    return {
+        "ok": loaded.get("ok", False),
+        "message": loaded.get("message", "历史价格未加载"),
+        "data_directory": loaded.get("data_directory", str(raw_bars_dir())),
+        "price_file_count": loaded.get("file_count", 0),
+        "parsed_price_file_count": loaded.get("parsed_file_count", 0),
+        "price_row_count": loaded.get("row_count", 0),
+        "price_symbol_count": loaded.get("symbol_count", 0),
+        "completed_now": completed_now,
+        "pending_due_count": pending_due_count,
+        "reference_date": ref_date.isoformat(),
+    }
+
+
+def flatten_observation_dicts(tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    observations: List[Dict[str, Any]] = []
+
+    for task in tasks:
+        for obs in as_array(task.get("observations")):
+            if isinstance(obs, dict):
+                observations.append(obs)
+
+    return observations
+
+
 def existing_observation_ids() -> set:
     payload = load_existing_latest()
     ids = set()
@@ -570,7 +1369,9 @@ def existing_observation_ids() -> set:
     return ids
 
 
-def remove_duplicate_observations(tasks: List[AlphaForwardTask]) -> List[AlphaForwardTask]:
+def remove_duplicate_observations(
+    tasks: List[AlphaForwardTask]
+) -> List[AlphaForwardTask]:
     seen = existing_observation_ids()
     local_seen = set()
 
@@ -597,38 +1398,87 @@ def remove_duplicate_observations(tasks: List[AlphaForwardTask]) -> List[AlphaFo
     return filtered_tasks
 
 
-def flatten_observations(tasks: List[AlphaForwardTask]) -> List[ForwardObservation]:
-    observations: List[ForwardObservation] = []
-
-    for task in tasks:
-        observations.extend(task.observations)
-
-    return observations
-
-
 def build_summary(
-    tasks: List[AlphaForwardTask],
-    observations: List[ForwardObservation],
+    tasks: List[Dict[str, Any]],
+    observations: List[Dict[str, Any]],
     config: ForwardTrackerConfig,
+    completion_status: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     status_counts: Dict[str, int] = {}
     source_counts: Dict[str, int] = {}
     module_counts: Dict[str, int] = {}
     horizon_counts: Dict[str, int] = {}
+    result_status_counts: Dict[str, int] = {}
 
     for task in tasks:
-        status_counts[task.status] = status_counts.get(task.status, 0) + 1
-        source_counts[task.source] = source_counts.get(task.source, 0) + 1
-        module_counts[task.strategy_module] = module_counts.get(task.strategy_module, 0) + 1
+        task_status = clean_text(task.get("status"), "--")
+        task_source = clean_text(task.get("source"), "--")
+        task_module = clean_text(task.get("strategy_module"), "--")
+
+        status_counts[task_status] = status_counts.get(task_status, 0) + 1
+        source_counts[task_source] = source_counts.get(task_source, 0) + 1
+        module_counts[task_module] = module_counts.get(task_module, 0) + 1
 
     for obs in observations:
-        key = f"{obs.horizon_days}D"
+        key = f"{obs.get('horizon_days')}D"
         horizon_counts[key] = horizon_counts.get(key, 0) + 1
 
-    unique_alpha_count = len({task.alpha_id for task in tasks})
-    unique_symbol_count = len({obs.symbol for obs in observations})
-    pending_count = sum(1 for obs in observations if obs.result_status == "pending")
-    with_entry_price_count = sum(1 for obs in observations if obs.entry_price is not None)
+        result_status = clean_text(obs.get("result_status"), "unknown")
+        result_status_counts[result_status] = result_status_counts.get(result_status, 0) + 1
+
+    unique_alpha_count = len({task.get("alpha_id") for task in tasks})
+    unique_symbol_count = len({obs.get("symbol") for obs in observations})
+
+    pending_count = sum(
+        1
+        for obs in observations
+        if obs.get("result_status") == "pending"
+    )
+
+    completed_count = sum(
+        1
+        for obs in observations
+        if obs.get("result_status") == "completed"
+    )
+
+    with_entry_price_count = sum(
+        1
+        for obs in observations
+        if obs.get("entry_price") is not None
+    )
+
+    due_count = len(due_observations_from_payload(
+        {
+            "ok": True,
+            "tasks": tasks,
+        }
+    ))
+
+    completed_returns = [
+        safe_float(obs.get("result_return_pct"))
+        for obs in observations
+        if obs.get("result_status") == "completed"
+        and safe_float(obs.get("result_return_pct")) is not None
+    ]
+
+    completed_excess_returns = [
+        safe_float(obs.get("excess_return_pct"))
+        for obs in observations
+        if obs.get("result_status") == "completed"
+        and safe_float(obs.get("excess_return_pct")) is not None
+    ]
+
+    average_completed_return_pct = (
+        sum(completed_returns) / len(completed_returns)
+        if completed_returns
+        else None
+    )
+
+    average_completed_excess_return_pct = (
+        sum(completed_excess_returns) / len(completed_excess_returns)
+        if completed_excess_returns
+        else None
+    )
 
     return {
         "task_count": len(tasks),
@@ -636,14 +1486,20 @@ def build_summary(
         "unique_symbol_count": unique_symbol_count,
         "observation_count": len(observations),
         "pending_observation_count": pending_count,
+        "completed_observation_count": completed_count,
+        "due_observation_count": due_count,
         "with_entry_price_count": with_entry_price_count,
         "missing_entry_price_count": len(observations) - with_entry_price_count,
+        "average_completed_return_pct": round_number(average_completed_return_pct, 4),
+        "average_completed_excess_return_pct": round_number(average_completed_excess_return_pct, 4),
         "status_counts": status_counts,
         "source_counts": source_counts,
         "strategy_module_counts": module_counts,
         "horizon_counts": horizon_counts,
+        "result_status_counts": result_status_counts,
         "horizons_days": config.horizons_days,
         "max_symbols_per_alpha": config.max_symbols_per_alpha,
+        "completion_status": completion_status or {},
     }
 
 
@@ -669,37 +1525,46 @@ def build_alpha_forward_tracker_snapshot(
 ) -> Dict[str, Any]:
     config = ForwardTrackerConfig()
 
-    tasks = build_alpha_forward_tasks(config)
+    existing_payload = load_existing_latest()
+    new_tasks = build_alpha_forward_tasks(config)
 
     if deduplicate_against_latest:
-        tasks = remove_duplicate_observations(tasks)
+        new_tasks = remove_duplicate_observations(new_tasks)
 
-    observations = flatten_observations(tasks)
-    summary = build_summary(tasks, observations, config)
+    merged_tasks = merge_existing_and_new_tasks(
+        existing_payload=existing_payload,
+        new_tasks=new_tasks,
+    )
+
+    completion_status = complete_due_observations_in_tasks(
+        tasks=merged_tasks,
+        config=config,
+    )
+
+    observations = flatten_observation_dicts(merged_tasks)
+
+    summary = build_summary(
+        tasks=merged_tasks,
+        observations=observations,
+        config=config,
+        completion_status=completion_status,
+    )
 
     snapshot = {
         "ok": True,
         "module": "alpha_forward_tracker",
         "module_version": MODULE_VERSION,
         "generated_at": utc_now().isoformat(),
-        "message": "Alpha forward test 观察台账已生成",
+        "message": "Alpha forward test 台账已生成并完成到期结果回填",
         "research_mode": "paper_forward_test_only",
         "config": asdict(config),
         "summary": summary,
-        "tasks": [
-            {
-                **asdict(task),
-                "observations": [
-                    asdict(obs)
-                    for obs in task.observations
-                ],
-            }
-            for task in tasks
-        ],
+        "tasks": merged_tasks,
         "notes": [
             "当前模块只建立纸面 forward test 观察台账，不执行真实交易。",
-            "entry_price 若为空，说明当前没有可读取的最新行情快照；后续接入 market snapshot 后会补齐。",
-            "第一版不会伪造收益，等到 due_date 后再由后续版本读取历史价格计算 1/5/20 日表现。",
+            "到期 observation 会读取本地历史分钟线聚合日线，计算真实 forward return。",
+            "benchmark_return_pct 使用可用的 SPY / QQQ 平均收益；若 benchmark 数据不足，则只计算个股收益。",
+            "如果未来交易日不足，observation 会保持 pending，等待后续历史数据补齐。",
             "Alpha forward test 通过后，才可进入策略模块评分和模拟持仓配置。",
         ],
     }
@@ -743,12 +1608,10 @@ def get_alpha_forward_tracker_latest() -> Dict[str, Any]:
     return payload
 
 
-def due_observations(reference_date: Optional[date] = None) -> List[Dict[str, Any]]:
-    payload = get_alpha_forward_tracker_latest()
-
-    if not payload.get("ok"):
-        return []
-
+def due_observations_from_payload(
+    payload: Dict[str, Any],
+    reference_date: Optional[date] = None,
+) -> List[Dict[str, Any]]:
     ref_date = reference_date or today_utc()
     due_rows: List[Dict[str, Any]] = []
 
@@ -768,23 +1631,70 @@ def due_observations(reference_date: Optional[date] = None) -> List[Dict[str, An
     return due_rows
 
 
+def due_observations(reference_date: Optional[date] = None) -> List[Dict[str, Any]]:
+    payload = get_alpha_forward_tracker_latest()
+
+    if not payload.get("ok"):
+        return []
+
+    return due_observations_from_payload(
+        payload=payload,
+        reference_date=reference_date,
+    )
+
+
+def completed_observations(limit: int = 200) -> List[Dict[str, Any]]:
+    payload = get_alpha_forward_tracker_latest()
+
+    if not payload.get("ok"):
+        return []
+
+    rows = []
+
+    for task in as_array(payload.get("tasks")):
+        if not isinstance(task, dict):
+            continue
+
+        for obs in as_array(task.get("observations")):
+            if not isinstance(obs, dict):
+                continue
+
+            if obs.get("result_status") == "completed":
+                rows.append(obs)
+
+    rows.sort(
+        key=lambda item: clean_text(item.get("result_completed_at"), ""),
+        reverse=True,
+    )
+
+    return rows[: max(1, limit)]
+
+
 def print_alpha_forward_tracker_report(snapshot: Dict[str, Any]) -> None:
     summary = snapshot.get("summary", {})
     tasks = snapshot.get("tasks", [])
 
     print(f"alpha_forward_tracker module: {snapshot.get('module_version', MODULE_VERSION)}")
     print(f"generated_at: {snapshot.get('generated_at', '--')}")
+    print(f"message: {snapshot.get('message', '--')}")
     print(f"task_count: {summary.get('task_count', 0)}")
     print(f"unique_alpha_count: {summary.get('unique_alpha_count', 0)}")
     print(f"unique_symbol_count: {summary.get('unique_symbol_count', 0)}")
     print(f"observation_count: {summary.get('observation_count', 0)}")
     print(f"pending_observation_count: {summary.get('pending_observation_count', 0)}")
+    print(f"completed_observation_count: {summary.get('completed_observation_count', 0)}")
+    print(f"due_observation_count: {summary.get('due_observation_count', 0)}")
     print(f"with_entry_price_count: {summary.get('with_entry_price_count', 0)}")
     print(f"missing_entry_price_count: {summary.get('missing_entry_price_count', 0)}")
+    print(f"average_completed_return_pct: {summary.get('average_completed_return_pct')}")
+    print(f"average_completed_excess_return_pct: {summary.get('average_completed_excess_return_pct')}")
     print(f"strategy_module_counts: {summary.get('strategy_module_counts', {})}")
     print(f"horizon_counts: {summary.get('horizon_counts', {})}")
+    print(f"result_status_counts: {summary.get('result_status_counts', {})}")
+    print(f"completion_status: {summary.get('completion_status', {})}")
 
     print("\nTop forward test tasks:")
+
     for task in tasks[:20]:
         print(
             f"- {task.get('alpha_id', '--')}: "
@@ -795,7 +1705,22 @@ def print_alpha_forward_tracker_report(snapshot: Dict[str, Any]) -> None:
         )
 
     due = due_observations()
+    completed = completed_observations(limit=20)
+
     print(f"\nDue observations today: {len(due)}")
+    print(f"Completed observations: {len(completed)}")
+
+    if completed:
+        print("\nLatest completed observations:")
+
+        for obs in completed[:10]:
+            print(
+                f"- {obs.get('alpha_id')} "
+                f"{obs.get('symbol')} "
+                f"{obs.get('horizon_days')}D "
+                f"return={obs.get('result_return_pct')}% "
+                f"excess={obs.get('excess_return_pct')}%"
+            )
 
 
 if __name__ == "__main__":
