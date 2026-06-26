@@ -9363,3 +9363,651 @@ window.addEventListener("DOMContentLoaded", () => {
 
     scheduleSafeInterval(loadInternalAlphaBacktest, 180000);
 });
+/* ==========================================================
+   全局中英文语言选择层
+
+   目的：
+   1. 页面首次打开时弹出语言选择窗口。
+   2. 支持中文 / English 两种模式。
+   3. 不改后端接口，不影响现有研究逻辑。
+   4. English 模式用于对外展示、英国公司申请和项目演示。
+   ========================================================== */
+
+const YH_LANGUAGE_STORAGE_KEY = "yaoheng_dashboard_language";
+let yhLanguageObserverStarted = false;
+let yhLanguageApplying = false;
+
+const YH_TRANSLATION_MAP = {
+    "曜衡": "YaoHeng",
+    "AI 投研台": "AI Research Terminal",
+    "曜衡 AI 投研台": "YaoHeng AI Research Terminal",
+    "面向美股研究的行情观察、市场信号、Alpha 筛选与模拟分析平台": "A US equity research simulation platform for market monitoring, signals, Alpha screening and portfolio research.",
+
+    "研究模拟用途：实盘交易禁用": "Research simulation only: live trading disabled",
+    "RESEARCH ONLY": "RESEARCH ONLY",
+
+    "总览": "Overview",
+    "市场研究": "Market Research",
+    "市场观察": "Market Watch",
+    "市场信号": "Market Signals",
+    "历史数据": "Historical Data",
+    "历史研究": "Historical Research",
+    "投研决策": "Research Decision",
+    "决策中心": "Decision Center",
+    "盘中决策": "Intraday Decision",
+    "Alpha 研究": "Alpha Research",
+    "我的 Alpha 库": "My Alpha Library",
+    "研究基础设施": "Research Infrastructure",
+    "Alpha 生成器": "Alpha Generator",
+    "候选扫描器": "Candidate Scanner",
+    "Alpha 变异器": "Alpha Mutator",
+    "Alpha 列表": "Alpha List",
+    "simulation 队列": "Simulation Queue",
+    "模拟系统": "Simulation System",
+    "模拟持仓": "Simulated Portfolio",
+    "模拟引擎": "Simulation Engine",
+    "系统管理": "System Management",
+    "存储管理": "Storage Management",
+
+    "流水线总控制": "Pipeline Control",
+    "启动完整流水线": "Start Full Pipeline",
+    "暂停完整流水线": "Pause Full Pipeline",
+    "流水线：已暂停": "Pipeline: Paused",
+    "程序运行时长": "Uptime",
+    "Alpha 工厂轮数": "Alpha Factory Rounds",
+    "自动变异轮数": "Auto Mutation Rounds",
+    "候选扫描轮数": "Candidate Scanner Rounds",
+    "累计生成数": "Generated Total",
+    "simulation 入队数": "Simulation Enqueued",
+    "simulation 成功数": "Simulation Success",
+    "等待重试数": "Waiting Retry",
+    "Brain 连接状态": "Brain Connection",
+    "未连接": "Disconnected",
+    "连接 Brain": "Connect Brain",
+    "模块运行状态": "Module Runtime Status",
+    "本次启动统计": "Current Session Statistics",
+    "模块": "Module",
+    "轮数": "Rounds",
+    "生成数": "Generated",
+    "入队数": "Enqueued",
+    "最近运行": "Latest Run",
+
+    "Alpaca 行情状态": "Alpaca Market Data Status",
+    "刷新行情": "Refresh Market Data",
+    "市场主线热力图": "Market Theme Heatmap",
+    "刷新主线热力图": "Refresh Theme Heatmap",
+    "覆盖质量": "Coverage Quality",
+    "行情归类率": "Market Mapping Ratio",
+    "核心代表股覆盖率": "Core Representative Coverage",
+    "重要未归类": "Important Unmapped",
+    "代表股问题": "Representative Issues",
+    "覆盖审计说明": "Coverage Audit Note",
+    "细分板块": "Subsectors",
+    "清除选择": "Clear Selection",
+    "细分板块股票详情": "Subsector Stock Details",
+    "市场观察池": "Market Watchlist",
+
+    "已分析标的": "Analysed Symbols",
+    "强势标的": "Strong Symbols",
+    "弱势标的": "Weak Symbols",
+    "高波动标的": "High-volatility Symbols",
+    "接近日内高点": "Near Intraday High",
+    "接近日内低点": "Near Intraday Low",
+    "最近刷新": "Latest Refresh",
+    "信号引擎": "Signal Engine",
+    "市场信号引擎": "Market Signal Engine",
+    "启动信号引擎": "Start Signal Engine",
+    "暂停信号引擎": "Pause Signal Engine",
+    "立即刷新信号": "Refresh Signals Now",
+    "重点观察": "Key Watchlist",
+    "市场信号列表": "Market Signal List",
+
+    "历史分钟线自动补漏": "Automatic Historical Minute-bar Backfill",
+    "市场信号快照存储": "Market Signal Snapshot Storage",
+    "立即执行补漏": "Run Backfill Now",
+    "刷新历史状态": "Refresh Historical Status",
+    "立即保存快照": "Save Snapshot Now",
+    "刷新最近快照": "Refresh Recent Snapshots",
+    "最近信号快照": "Recent Signal Snapshots",
+    "单只股票信号历史": "Single-symbol Signal History",
+    "查询历史": "Query History",
+
+    "每日研究模拟决策单": "Daily Research Simulation Decision Sheet",
+    "手动刷新决策单": "Refresh Decision Sheet",
+    "读取最新决策单": "Load Latest Decision Sheet",
+    "综合主线判断": "Main Theme Decision",
+    "组合仓位建议": "Portfolio Allocation Suggestion",
+    "主题配置建议": "Theme Allocation Suggestion",
+    "个股模拟仓位建议": "Stock-level Simulated Allocation",
+    "组合风控约束": "Portfolio Risk Controls",
+    "提前铺垫与模拟买入候选": "Early-positioning and Simulated Buy Candidates",
+    "降低优先级与减仓观察": "Lower-priority and Reduce Watchlist",
+    "风险提示": "Risk Warnings",
+    "复盘计划": "Review Plan",
+
+    "盘中实时决策叠加层": "Intraday Real-time Decision Overlay",
+    "刷新盘中决策": "Refresh Intraday Decisions",
+    "叠加层状态": "Overlay Status",
+    "覆盖股票数": "Covered Symbols",
+    "盘中增强": "Intraday Upgrade",
+    "盘中降级": "Intraday Downgrade",
+    "过期行情": "Stale Market Data",
+    "模拟仓位总计": "Total Simulated Weight",
+    "累计刷新次数": "Refresh Count",
+    "最近刷新耗时": "Latest Refresh Time",
+    "盘中决策控制": "Intraday Decision Controls",
+    "启动盘中叠加层": "Start Intraday Overlay",
+    "暂停盘中叠加层": "Pause Intraday Overlay",
+    "立即刷新盘中决策": "Refresh Intraday Decision Now",
+    "盘中决策列表": "Intraday Decision List",
+
+    "内部 Alpha 回测验证": "Internal Alpha Backtest Validation",
+    "刷新 Alpha 回测": "Refresh Alpha Backtest",
+    "读取最新回测": "Load Latest Backtest",
+    "最近回测时间：--": "Latest backtest time: --",
+    "总体状态": "Overall Status",
+    "可用周期": "Ready Horizons",
+    "最优周期": "Best Horizon",
+    "有效回测日期": "Effective Backtest Dates",
+    "分钟线数量": "Minute-bar Rows",
+    "覆盖股票数": "Covered Symbols",
+    "可用历史日期": "Available Historical Dates",
+    "回测版本": "Backtest Version",
+    "回测结论": "Backtest Conclusion",
+    "分周期回测表现": "Performance by Horizon",
+    "回测未通过原因": "Backtest Rejection Reasons",
+    "周期": "Horizon",
+    "样本数": "Samples",
+    "有效日期": "Effective Dates",
+    "Top 平均超额": "Top Avg Excess",
+    "Bottom 平均超额": "Bottom Avg Excess",
+    "Top-Bottom 超额": "Top-Bottom Excess",
+    "Rank IC": "Rank IC",
+    "Daily Rank IC": "Daily Rank IC",
+    "可用性": "Readiness",
+    "回测可用": "Backtest Ready",
+    "需要更多历史": "Needs More History",
+    "需要优化 Alpha": "Needs Alpha Improvement",
+    "暂未可用": "Not Ready",
+
+    "Alpha 来源结构": "Alpha Source Structure",
+    "Alpha 研究资产列表": "Alpha Research Asset List",
+    "Alpha 研究解释": "Alpha Research Explanation",
+    "当前个股 Alpha 评分": "Current Stock Alpha Scores",
+    "Alpha 定义总数": "Total Alpha Definitions",
+    "曜衡内部 Alpha": "YaoHeng Internal Alpha",
+    "Brain Submitted Alpha": "Brain Submitted Alpha",
+    "桥接候选": "Bridge Candidates",
+    "个股 Alpha 评分": "Stock Alpha Scores",
+    "可辅助决策": "Decision Support",
+    "可辅助组合": "Portfolio Support",
+    "研究模式": "Research Mode",
+
+    "内部 Alpha 回测完成": "Internal Alpha backtest completed",
+    "曜衡内部 Alpha 滚动回测完成": "YaoHeng internal Alpha rolling backtest completed",
+    "来源：实时生成": "Source: live generated",
+    "来源：缓存": "Source: cache",
+    "版本：": "Version: ",
+    "最近回测时间：": "Latest backtest time: ",
+    "状态：": "Status: ",
+    "总体状态：": "Overall status: ",
+    "可用周期": "Ready horizons",
+    "最优周期": "Best horizon",
+    "研究结论": "Research conclusion",
+    "数据基础": "Data foundation",
+    "股票": "Stocks",
+    "只": "",
+    "条": "rows",
+    "实际计算日期": "Processed dates",
+    "至少一个周期通过初步回测，可进入 forward test 观察。": "At least one horizon has passed the preliminary backtest and can enter forward-test monitoring.",
+
+    "读取最新数据": "Load Latest Data",
+    "刷新三基础设施": "Refresh Research Foundation",
+    "状态：等待加载": "Status: waiting to load",
+    "最近更新时间：--": "Latest update: --",
+    "数据覆盖票数": "Data-covered Symbols",
+    "可做 Alpha 评分": "Alpha-scoring Ready",
+    "可严格回测": "Strict-backtest Ready",
+    "平均质量分": "Average Quality Score",
+    "Alpha 候选总数": "Total Alpha Ideas",
+    "当前可计算": "Currently Computable",
+    "可前向观察": "Forward-test Ready",
+    "仍需历史支撑": "Needs More History",
+    "Forward 任务数": "Forward Tasks",
+    "观察记录数": "Observation Records",
+    "等待复盘": "Pending Review",
+    "今日到期": "Due Today",
+
+    "读取失败": "Load failed",
+    "等待加载": "Waiting to load",
+    "暂无记录": "No records",
+    "暂无数据": "No data",
+    "尚未生成": "Not generated yet",
+    "读取成功": "Loaded successfully",
+    "刷新请求已完成": "Refresh request completed",
+    "处理中…": "Processing...",
+    "操作已取消：未提供管理 Token": "Operation cancelled: no admin token provided",
+    "管理 Token 无效或已经更新，请重新输入。": "The admin token is invalid or has been updated. Please enter it again.",
+    "请输入曜衡投研台 ADMIN_TOKEN。": "Please enter the YaoHeng Research Terminal ADMIN_TOKEN.",
+    "Token 仅保存在当前浏览器标签页中，关闭标签页后会自动清除。": "The token is stored only in the current browser tab and will be cleared when the tab is closed.",
+    "请重新输入曜衡投研台 ADMIN_TOKEN。": "Please re-enter the YaoHeng Research Terminal ADMIN_TOKEN.",
+
+    "是": "Yes",
+    "否": "No",
+    "运行中": "Running",
+    "已暂停": "Paused",
+    "空闲": "Idle",
+    "未初始化": "Not initialized",
+    "状态未知": "Unknown",
+    "已连接": "Connected",
+    "未认证": "Unauthenticated",
+    "已认证": "Authenticated",
+    "等待首次刷新": "Waiting for first refresh",
+    "暂无异常": "No exception",
+    "等待行情初始化": "Waiting for market data initialization",
+    "模拟买入候选": "Simulated Buy Candidate",
+    "提前铺垫": "Early Positioning",
+    "持有观察": "Hold Watch",
+    "减仓观察": "Reduce Watch",
+    "暂时回避": "Avoid Temporarily",
+    "偏强": "Bullish",
+    "偏弱": "Bearish",
+    "高波动": "High Volatility",
+    "波动偏高": "Elevated Volatility",
+    "短线转强": "Short-term Turning Strong",
+    "短线转弱": "Short-term Turning Weak"
+};
+
+function yhGetLanguage() {
+    try {
+        return localStorage.getItem(YH_LANGUAGE_STORAGE_KEY) || "";
+    } catch (error) {
+        return "";
+    }
+}
+
+function yhSetLanguage(language) {
+    try {
+        localStorage.setItem(YH_LANGUAGE_STORAGE_KEY, language);
+    } catch (error) {
+        console.warn("无法保存语言设置：", error);
+    }
+}
+
+function yhTranslateExact(text) {
+    if (!text) {
+        return text;
+    }
+
+    const clean = String(text);
+
+    if (YH_TRANSLATION_MAP[clean]) {
+        return YH_TRANSLATION_MAP[clean];
+    }
+
+    let output = clean;
+
+    Object.entries(YH_TRANSLATION_MAP)
+        .sort((left, right) => right[0].length - left[0].length)
+        .forEach(([zh, en]) => {
+            if (zh && output.includes(zh)) {
+                output = output.split(zh).join(en);
+            }
+        });
+
+    return output;
+}
+
+function yhTranslateTextNode(node) {
+    if (
+        !node
+        ||
+        node.nodeType !== Node.TEXT_NODE
+    ) {
+        return;
+    }
+
+    const original = node.nodeValue;
+
+    if (!original || !original.trim()) {
+        return;
+    }
+
+    const leading = original.match(/^\s*/)?.[0] || "";
+    const trailing = original.match(/\s*$/)?.[0] || "";
+    const core = original.trim();
+
+    const translated = yhTranslateExact(core);
+
+    if (
+        translated
+        &&
+        translated !== core
+    ) {
+        node.nodeValue = leading + translated + trailing;
+    }
+}
+
+function yhTranslateAttributes(element) {
+    if (
+        !element
+        ||
+        element.nodeType !== Node.ELEMENT_NODE
+    ) {
+        return;
+    }
+
+    ["placeholder", "title", "aria-label", "value"].forEach(attribute => {
+        if (!element.hasAttribute(attribute)) {
+            return;
+        }
+
+        const value = element.getAttribute(attribute);
+        const translated = yhTranslateExact(value);
+
+        if (
+            translated
+            &&
+            translated !== value
+        ) {
+            element.setAttribute(attribute, translated);
+        }
+    });
+}
+
+function yhTranslateElement(root) {
+    const language = yhGetLanguage();
+
+    if (language !== "en") {
+        return;
+    }
+
+    if (!root) {
+        return;
+    }
+
+    yhLanguageApplying = true;
+
+    try {
+        if (root.nodeType === Node.TEXT_NODE) {
+            yhTranslateTextNode(root);
+            return;
+        }
+
+        if (root.nodeType === Node.ELEMENT_NODE) {
+            yhTranslateAttributes(root);
+        }
+
+        const walker = document.createTreeWalker(
+            root,
+            NodeFilter.SHOW_TEXT,
+            {
+                acceptNode(node) {
+                    const parent = node.parentElement;
+
+                    if (!parent) {
+                        return NodeFilter.FILTER_REJECT;
+                    }
+
+                    const tagName = parent.tagName.toLowerCase();
+
+                    if (
+                        tagName === "script"
+                        ||
+                        tagName === "style"
+                        ||
+                        tagName === "textarea"
+                    ) {
+                        return NodeFilter.FILTER_REJECT;
+                    }
+
+                    return NodeFilter.FILTER_ACCEPT;
+                }
+            }
+        );
+
+        const nodes = [];
+
+        while (walker.nextNode()) {
+            nodes.push(walker.currentNode);
+        }
+
+        nodes.forEach(yhTranslateTextNode);
+
+        if (root.querySelectorAll) {
+            root.querySelectorAll("*").forEach(yhTranslateAttributes);
+        }
+    } finally {
+        yhLanguageApplying = false;
+    }
+}
+
+function yhApplyLanguage() {
+    const language = yhGetLanguage();
+
+    if (language === "en") {
+        document.documentElement.lang = "en";
+        yhTranslateElement(document.body);
+    } else {
+        document.documentElement.lang = "zh";
+    }
+
+    yhUpdateLanguageToggleButton();
+}
+
+function yhStartLanguageObserver() {
+    if (yhLanguageObserverStarted) {
+        return;
+    }
+
+    yhLanguageObserverStarted = true;
+
+    const observer = new MutationObserver(mutations => {
+        if (
+            yhLanguageApplying
+            ||
+            yhGetLanguage() !== "en"
+        ) {
+            return;
+        }
+
+        mutations.forEach(mutation => {
+            mutation.addedNodes.forEach(node => {
+                yhTranslateElement(node);
+            });
+
+            if (
+                mutation.type === "characterData"
+                &&
+                mutation.target
+            ) {
+                yhTranslateElement(mutation.target);
+            }
+        });
+    });
+
+    observer.observe(
+        document.body,
+        {
+            childList: true,
+            subtree: true,
+            characterData: true
+        }
+    );
+}
+
+function yhCreateLanguageSelectorModal() {
+    if (document.getElementById("yhLanguageSelectorModal")) {
+        return;
+    }
+
+    const modal = document.createElement("div");
+    modal.id = "yhLanguageSelectorModal";
+    modal.style.position = "fixed";
+    modal.style.inset = "0";
+    modal.style.zIndex = "999999";
+    modal.style.background = "rgba(15, 23, 42, 0.38)";
+    modal.style.display = "flex";
+    modal.style.alignItems = "center";
+    modal.style.justifyContent = "center";
+    modal.style.backdropFilter = "blur(6px)";
+
+    modal.innerHTML = `
+        <div style="
+            width: min(460px, calc(100vw - 32px));
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 24px 80px rgba(15, 23, 42, 0.28);
+            padding: 28px;
+            color: #111827;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        ">
+            <div style="
+                font-size: 24px;
+                font-weight: 800;
+                margin-bottom: 8px;
+            ">
+                选择界面语言 / Choose Language
+            </div>
+
+            <div style="
+                font-size: 14px;
+                line-height: 1.7;
+                color: #4b5563;
+                margin-bottom: 22px;
+            ">
+                中文模式用于日常研究；English mode is designed for UK applications, interviews and external project demos.
+            </div>
+
+            <div style="
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 12px;
+            ">
+                <button
+                    id="yhLanguageZhButton"
+                    type="button"
+                    style="
+                        border: 1px solid #d1d5db;
+                        background: #f9fafb;
+                        border-radius: 14px;
+                        padding: 16px;
+                        font-size: 16px;
+                        font-weight: 700;
+                        cursor: pointer;
+                    "
+                >
+                    中文
+                </button>
+
+                <button
+                    id="yhLanguageEnButton"
+                    type="button"
+                    style="
+                        border: 1px solid #4f46e5;
+                        background: #4f46e5;
+                        color: white;
+                        border-radius: 14px;
+                        padding: 16px;
+                        font-size: 16px;
+                        font-weight: 700;
+                        cursor: pointer;
+                    "
+                >
+                    English
+                </button>
+            </div>
+
+            <div style="
+                margin-top: 16px;
+                font-size: 12px;
+                color: #6b7280;
+            ">
+                You can switch language later using the language button on the page.
+            </div>
+        </div>
+    `;
+
+    document.body.appendChild(modal);
+
+    document.getElementById("yhLanguageZhButton")?.addEventListener("click", () => {
+        yhSetLanguage("zh");
+        modal.remove();
+        window.location.reload();
+    });
+
+    document.getElementById("yhLanguageEnButton")?.addEventListener("click", () => {
+        yhSetLanguage("en");
+        modal.remove();
+        yhApplyLanguage();
+    });
+}
+
+function yhCreateLanguageToggleButton() {
+    if (document.getElementById("yhLanguageToggleButton")) {
+        return;
+    }
+
+    const button = document.createElement("button");
+    button.id = "yhLanguageToggleButton";
+    button.type = "button";
+    button.style.position = "fixed";
+    button.style.right = "18px";
+    button.style.bottom = "18px";
+    button.style.zIndex = "99999";
+    button.style.border = "1px solid rgba(79, 70, 229, 0.32)";
+    button.style.background = "rgba(255, 255, 255, 0.92)";
+    button.style.color = "#312e81";
+    button.style.borderRadius = "999px";
+    button.style.padding = "10px 14px";
+    button.style.fontSize = "13px";
+    button.style.fontWeight = "800";
+    button.style.boxShadow = "0 12px 30px rgba(15, 23, 42, 0.18)";
+    button.style.cursor = "pointer";
+    button.style.backdropFilter = "blur(8px)";
+
+    button.addEventListener("click", () => {
+        const current = yhGetLanguage() || "zh";
+        const next = current === "en" ? "zh" : "en";
+
+        yhSetLanguage(next);
+
+        if (next === "zh") {
+            window.location.reload();
+            return;
+        }
+
+        yhApplyLanguage();
+    });
+
+    document.body.appendChild(button);
+    yhUpdateLanguageToggleButton();
+}
+
+function yhUpdateLanguageToggleButton() {
+    const button = document.getElementById("yhLanguageToggleButton");
+
+    if (!button) {
+        return;
+    }
+
+    const language = yhGetLanguage() || "zh";
+
+    button.innerText = language === "en"
+        ? "中文 / EN"
+        : "中文 / EN";
+}
+
+window.addEventListener("DOMContentLoaded", () => {
+    yhCreateLanguageToggleButton();
+    yhStartLanguageObserver();
+
+    const language = yhGetLanguage();
+
+    if (!language) {
+        yhCreateLanguageSelectorModal();
+        return;
+    }
+
+    yhApplyLanguage();
+});
