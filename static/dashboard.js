@@ -11428,3 +11428,838 @@ window.addEventListener("DOMContentLoaded", () => {
     scheduleSafeInterval(loadAlphaSelection, 180000);
 });
 /* === YAOHENG_ALPHA_SELECTION_FRONTEND_END === */
+
+/* === YAOHENG_STRATEGY_MODULES_UI_START === */
+/* ==========================================================
+   策略模块注册表展示层
+
+   目的：
+   1. 读取 /api/strategy-modules/latest。
+   2. 读取 /api/strategy-modules/portfolio-ready。
+   3. 支持 /api/strategy-modules/refresh 手动刷新。
+   4. 渲染“策略模块注册表”页面。
+   5. 不删除、不替换现有 Alpha、决策中心、组合仓位、模拟持仓和研究基础设施逻辑。
+   ========================================================== */
+
+function strategyModuleArray(value) {
+    return Array.isArray(value) ? value : [];
+}
+
+function strategyModuleObject(value) {
+    return (
+        value
+        &&
+        typeof value === "object"
+        &&
+        !Array.isArray(value)
+    )
+        ? value
+        : {};
+}
+
+function strategyModuleNumberText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return number.toFixed(digits);
+}
+
+function strategyModulePctText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    if (number >= 0 && number <= 1) {
+        return `${(number * 100).toFixed(digits)}%`;
+    }
+
+    return `${number.toFixed(digits)}%`;
+}
+
+function strategyModuleBoolText(value) {
+    return value === true ? "是" : "否";
+}
+
+function strategyModuleBoolBadgeClass(value) {
+    return value === true ? "green" : "blue";
+}
+
+function strategyModuleStatusBadgeClass(value) {
+    const text = String(value || "").toLowerCase();
+
+    if (
+        text.includes("ready")
+        ||
+        text.includes("active")
+        ||
+        text.includes("enabled")
+        ||
+        text.includes("可")
+    ) {
+        return "green";
+    }
+
+    if (
+        text.includes("watch")
+        ||
+        text.includes("pending")
+        ||
+        text.includes("needs")
+        ||
+        text.includes("观察")
+        ||
+        text.includes("等待")
+    ) {
+        return "amber";
+    }
+
+    if (
+        text.includes("disabled")
+        ||
+        text.includes("failed")
+        ||
+        text.includes("reject")
+        ||
+        text.includes("失败")
+        ||
+        text.includes("停用")
+    ) {
+        return "red";
+    }
+
+    return "blue";
+}
+
+function strategyModuleTypeBadgeClass(value) {
+    const text = String(value || "");
+
+    if (
+        text.includes("alpha")
+        ||
+        text.includes("Alpha")
+        ||
+        text.includes("动量")
+        ||
+        text.includes("趋势")
+    ) {
+        return "green";
+    }
+
+    if (
+        text.includes("risk")
+        ||
+        text.includes("风险")
+        ||
+        text.includes("防御")
+    ) {
+        return "amber";
+    }
+
+    if (
+        text.includes("portfolio")
+        ||
+        text.includes("组合")
+        ||
+        text.includes("allocation")
+    ) {
+        return "purple";
+    }
+
+    if (
+        text.includes("event")
+        ||
+        text.includes("theme")
+        ||
+        text.includes("主题")
+        ||
+        text.includes("事件")
+    ) {
+        return "blue";
+    }
+
+    return "blue";
+}
+
+function strategyModuleExtractPayload(data) {
+    if (
+        data
+        &&
+        data.strategy_module_registry
+        &&
+        typeof data.strategy_module_registry === "object"
+    ) {
+        return data.strategy_module_registry;
+    }
+
+    if (
+        data
+        &&
+        data.registry
+        &&
+        typeof data.registry === "object"
+    ) {
+        return data.registry;
+    }
+
+    if (
+        data
+        &&
+        data.strategy_modules
+        &&
+        typeof data.strategy_modules === "object"
+        &&
+        !Array.isArray(data.strategy_modules)
+    ) {
+        return data.strategy_modules;
+    }
+
+    return data || {};
+}
+
+function strategyModuleRowsFromPayload(payload) {
+    const candidates = [
+        payload.strategy_modules,
+        payload.modules,
+        payload.rows,
+        payload.items,
+        payload.registry,
+        payload.module_registry
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    if (
+        payload.registry
+        &&
+        typeof payload.registry === "object"
+        &&
+        !Array.isArray(payload.registry)
+    ) {
+        return Object.entries(payload.registry).map(([moduleId, item]) => ({
+            module_id:
+                moduleId,
+            ...(item || {})
+        }));
+    }
+
+    return [];
+}
+
+function strategyModulePortfolioReadyRows(data) {
+    const payload = strategyModuleExtractPayload(data);
+
+    const candidates = [
+        payload.portfolio_ready_modules,
+        payload.ready_modules,
+        payload.modules,
+        payload.rows,
+        payload.items,
+        data?.portfolio_ready_modules,
+        data?.ready_modules,
+        data?.rows
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function strategyModuleId(item) {
+    return (
+        item.module_id
+        ||
+        item.strategy_module_id
+        ||
+        item.id
+        ||
+        item.name
+        ||
+        "--"
+    );
+}
+
+function strategyModuleName(item) {
+    return (
+        item.display_name
+        ||
+        item.module_name
+        ||
+        item.name
+        ||
+        strategyModuleId(item)
+    );
+}
+
+function strategyModuleStatusText(value) {
+    const text = String(value || "");
+
+    if (text === "portfolio_ready") {
+        return "可进入组合";
+    }
+
+    if (text === "research_ready") {
+        return "研究可用";
+    }
+
+    if (text === "watch_only") {
+        return "仅观察";
+    }
+
+    if (text === "needs_more_history") {
+        return "需要更多历史";
+    }
+
+    if (text === "disabled") {
+        return "已停用";
+    }
+
+    return text || "--";
+}
+
+function strategyModuleRenderEmpty(message) {
+    setText(
+        "strategyModuleRegistryMessage",
+        `状态：${message || "等待策略模块注册表"}`
+    );
+
+    setText(
+        "strategyModuleGeneratedAt",
+        "最近生成时间：--"
+    );
+
+    [
+        "strategyModuleCount",
+        "strategyModuleActiveCount",
+        "strategyModulePortfolioReadyCount",
+        "strategyModuleWatchCount"
+    ].forEach(id => {
+        setText(id, 0);
+    });
+
+    const table = document.getElementById("strategyModuleTable");
+
+    if (table) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="9">
+                    ${esc(message || "暂无策略模块注册表。")}
+                </td>
+            </tr>
+        `;
+    }
+
+    const readyTable = document.getElementById("strategyModulePortfolioReadyTable");
+
+    if (readyTable) {
+        readyTable.innerHTML = `
+            <tr>
+                <td colspan="8">
+                    ${esc(message || "暂无可进入组合的策略模块。")}
+                </td>
+            </tr>
+        `;
+    }
+
+    const detailBox = document.getElementById("strategyModuleDetailBox");
+
+    if (detailBox) {
+        detailBox.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "点击策略模块后查看详情。")}
+            </div>
+        `;
+    }
+}
+
+function strategyModuleRenderSummary(payload, data, portfolioReadyRows) {
+    const summary = strategyModuleObject(payload.summary);
+    const rows = strategyModuleRowsFromPayload(payload);
+
+    const activeCount = (
+        summary.active_count
+        ??
+        summary.enabled_count
+        ??
+        rows.filter(item => item.enabled === true || item.active === true).length
+    );
+
+    const portfolioReadyCount = (
+        summary.portfolio_ready_count
+        ??
+        portfolioReadyRows.length
+    );
+
+    const watchCount = (
+        summary.watch_count
+        ??
+        summary.watch_only_count
+        ??
+        rows.filter(item => String(item.status || "").includes("watch")).length
+    );
+
+    setText(
+        "strategyModuleRegistryMessage",
+        `状态：${payload.message || data.message || "策略模块注册表读取成功"}`
+        + ` ｜ 模块 ${summary.module_count ?? rows.length}`
+        + ` ｜ 可进入组合 ${portfolioReadyCount}`
+    );
+
+    setText(
+        "strategyModuleGeneratedAt",
+        `最近生成时间：${friendlyTime(payload.generated_at || data.generated_at, "--")}`
+    );
+
+    setText(
+        "strategyModuleCount",
+        summary.module_count ?? rows.length
+    );
+
+    setText(
+        "strategyModuleActiveCount",
+        activeCount
+    );
+
+    setText(
+        "strategyModulePortfolioReadyCount",
+        portfolioReadyCount
+    );
+
+    setText(
+        "strategyModuleWatchCount",
+        watchCount
+    );
+}
+
+function strategyModuleRenderTable(payload) {
+    const table = document.getElementById("strategyModuleTable");
+
+    if (!table) {
+        return;
+    }
+
+    const rows = strategyModuleRowsFromPayload(payload);
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="9">
+                    暂无策略模块。请先刷新策略模块注册表。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.forEach(item => {
+        const moduleId = strategyModuleId(item);
+        const status = (
+            item.status
+            ||
+            item.readiness
+            ||
+            item.lifecycle_status
+            ||
+            "--"
+        );
+
+        const moduleType = (
+            item.module_type
+            ||
+            item.strategy_type
+            ||
+            item.category
+            ||
+            "--"
+        );
+
+        const enabled = (
+            item.enabled
+            ??
+            item.active
+            ??
+            item.is_enabled
+        );
+
+        const portfolioReady = (
+            item.portfolio_ready
+            ??
+            item.can_enter_portfolio
+            ??
+            item.can_support_portfolio
+        );
+
+        table.innerHTML += `
+            <tr
+                class="strategy-module-row"
+                data-strategy-module-id="${esc(moduleId)}"
+            >
+                <td>
+                    <strong>${esc(moduleId)}</strong>
+                </td>
+
+                <td>
+                    ${esc(strategyModuleName(item))}
+                </td>
+
+                <td>
+                    <span class="badge ${strategyModuleTypeBadgeClass(moduleType)}">
+                        ${esc(moduleType)}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${strategyModuleStatusBadgeClass(status)}">
+                        ${esc(strategyModuleStatusText(status))}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${strategyModuleBoolBadgeClass(enabled)}">
+                        ${esc(strategyModuleBoolText(enabled))}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${strategyModuleBoolBadgeClass(portfolioReady)}">
+                        ${esc(strategyModuleBoolText(portfolioReady))}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(strategyModulePctText(item.target_weight_pct ?? item.default_weight_pct ?? item.suggested_weight_pct))}
+                </td>
+
+                <td>
+                    ${esc(strategyModuleNumberText(item.quality_score ?? item.module_score ?? item.score, 2))}
+                </td>
+
+                <td class="expr">
+                    ${esc(item.description || item.purpose || item.research_use || "--")}
+                </td>
+            </tr>
+        `;
+    });
+
+    table.querySelectorAll(".strategy-module-row").forEach(row => {
+        row.addEventListener("click", () => {
+            loadStrategyModuleDetail(row.dataset.strategyModuleId).catch(error => {
+                console.error("策略模块详情加载异常：", error);
+            });
+        });
+    });
+}
+
+function strategyModuleRenderPortfolioReadyTable(portfolioReadyRows) {
+    const table = document.getElementById("strategyModulePortfolioReadyTable");
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    if (!portfolioReadyRows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="8">
+                    当前暂无可进入组合分配的策略模块。可能是数据质量、回测、forward test 或风险约束尚未通过。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    portfolioReadyRows.forEach(item => {
+        const moduleId = strategyModuleId(item);
+        const status = item.status || item.readiness || "portfolio_ready";
+
+        table.innerHTML += `
+            <tr
+                class="strategy-module-ready-row"
+                data-strategy-module-id="${esc(moduleId)}"
+            >
+                <td>
+                    <strong>${esc(moduleId)}</strong>
+                </td>
+
+                <td>
+                    ${esc(strategyModuleName(item))}
+                </td>
+
+                <td>
+                    <span class="badge ${strategyModuleStatusBadgeClass(status)}">
+                        ${esc(strategyModuleStatusText(status))}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(strategyModulePctText(item.target_weight_pct ?? item.suggested_weight_pct ?? item.default_weight_pct))}
+                </td>
+
+                <td>
+                    ${esc(strategyModuleNumberText(item.expected_return_score ?? item.return_score ?? item.score, 2))}
+                </td>
+
+                <td>
+                    ${esc(strategyModuleNumberText(item.risk_score ?? item.drawdown_score, 2))}
+                </td>
+
+                <td>
+                    ${esc(strategyModuleNumberText(item.correlation_score ?? item.diversification_score, 2))}
+                </td>
+
+                <td class="expr">
+                    ${esc(item.portfolio_role || item.reason || item.description || "--")}
+                </td>
+            </tr>
+        `;
+    });
+
+    table.querySelectorAll(".strategy-module-ready-row").forEach(row => {
+        row.addEventListener("click", () => {
+            loadStrategyModuleDetail(row.dataset.strategyModuleId).catch(error => {
+                console.error("策略模块详情加载异常：", error);
+            });
+        });
+    });
+}
+
+function strategyModuleRenderDetail(data) {
+    const target = document.getElementById("strategyModuleDetailBox");
+
+    if (!target) {
+        return;
+    }
+
+    if (!data || data.ok === false) {
+        target.innerHTML = `
+            <div class="summary-item">
+                读取策略模块详情失败：${esc(data?.message || "--")}
+            </div>
+        `;
+
+        return;
+    }
+
+    const payload = strategyModuleExtractPayload(data);
+    const detail = (
+        payload.detail
+        ||
+        payload.module
+        ||
+        payload.strategy_module
+        ||
+        payload
+    );
+
+    const moduleId = strategyModuleId(detail);
+    const status = detail.status || detail.readiness || "--";
+
+    target.innerHTML = `
+        <div class="summary-item">
+            <strong>${esc(strategyModuleName(detail))}</strong>
+            ｜ ${esc(moduleId)}
+            ｜ <span class="badge ${strategyModuleStatusBadgeClass(status)}">${esc(strategyModuleStatusText(status))}</span>
+        </div>
+
+        <div class="summary-item">
+            <strong>模块用途：</strong>
+            ${esc(detail.description || detail.purpose || detail.research_use || "--")}
+        </div>
+
+        <div class="summary-item">
+            <strong>组合角色：</strong>
+            ${esc(detail.portfolio_role || detail.allocation_role || "--")}
+        </div>
+
+        <div class="summary-item">
+            <strong>适用环境：</strong>
+            ${esc(detail.market_regime_fit || detail.where_it_works || detail.regime_fit || "--")}
+        </div>
+
+        <div class="summary-item">
+            <strong>风险 / 失效场景：</strong>
+            ${esc(strategyModuleArray(detail.failure_modes || detail.risk_notes).join("；") || detail.risk_note || "--")}
+        </div>
+
+        <div class="summary-item">
+            <strong>后续动作：</strong>
+            ${esc(detail.next_action || detail.suggested_action || detail.review_plan || "--")}
+        </div>
+    `;
+}
+
+async function loadStrategyModuleDetail(moduleId) {
+    if (!moduleId || moduleId === "--") {
+        return;
+    }
+
+    const encodedId = encodeURIComponent(moduleId);
+
+    const data = await fetchJsonSingleFlight(
+        `/api/strategy-modules/${encodedId}`,
+        {
+            timeoutMs: 45000
+        }
+    );
+
+    strategyModuleRenderDetail(data);
+}
+
+async function loadStrategyModules() {
+    const [
+        latestData,
+        portfolioReadyData
+    ] = await Promise.all([
+        fetchJsonSingleFlight(
+            "/api/strategy-modules/latest",
+            {
+                timeoutMs: 90000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/strategy-modules/portfolio-ready",
+            {
+                timeoutMs: 90000
+            }
+        )
+    ]);
+
+    if (
+        latestData.ok === false
+        &&
+        String(latestData.message || "").includes("Not Found")
+    ) {
+        strategyModuleRenderEmpty(
+            "策略模块 API 尚未接入 main.py：缺少 /api/strategy-modules/latest。"
+        );
+
+        return;
+    }
+
+    const payload = strategyModuleExtractPayload(latestData);
+
+    if (
+        !payload
+        ||
+        payload.ok === false
+        ||
+        Object.keys(payload).length === 0
+    ) {
+        strategyModuleRenderEmpty(
+            payload?.message
+            ||
+            latestData?.message
+            ||
+            "读取策略模块注册表失败。"
+        );
+
+        return;
+    }
+
+    const portfolioReadyRows = strategyModulePortfolioReadyRows(portfolioReadyData);
+
+    strategyModuleRenderSummary(
+        payload,
+        latestData,
+        portfolioReadyRows
+    );
+
+    strategyModuleRenderTable(payload);
+    strategyModuleRenderPortfolioReadyTable(portfolioReadyRows);
+}
+
+async function refreshStrategyModules() {
+    await runAdminAction("/api/strategy-modules/refresh", async () => {
+        const data = await fetchAdminJson(
+            "/api/strategy-modules/refresh",
+            {
+                method: "POST",
+                timeoutMs: 120000
+            }
+        );
+
+        alert(data.message || "策略模块注册表刷新请求已完成");
+
+        await loadStrategyModules();
+
+        return data;
+    });
+}
+
+function bindStrategyModuleButtons() {
+    const readButton = document.getElementById("strategyModuleRegistryReadButton");
+
+    if (
+        readButton
+        &&
+        readButton.dataset.strategyModuleBound !== "true"
+    ) {
+        readButton.addEventListener("click", () => {
+            loadStrategyModules().catch(error => {
+                console.error("策略模块读取异常：", error);
+            });
+        });
+
+        readButton.dataset.strategyModuleBound = "true";
+    }
+
+    const refreshButton = document.getElementById("strategyModuleRegistryRefreshButton");
+
+    if (
+        refreshButton
+        &&
+        refreshButton.dataset.strategyModuleBound !== "true"
+    ) {
+        refreshButton.addEventListener("click", () => {
+            refreshStrategyModules().catch(error => {
+                console.error("策略模块刷新异常：", error);
+            });
+        });
+
+        refreshButton.dataset.strategyModuleBound = "true";
+    }
+}
+
+const showViewBeforeStrategyModules = showView;
+
+showView = function(name, element) {
+    showViewBeforeStrategyModules(name, element);
+
+    if (name === "strategy-modules") {
+        bindStrategyModuleButtons();
+
+        loadStrategyModules().catch(error => {
+            console.error("策略模块注册表加载异常：", error);
+        });
+    }
+};
+
+window.addEventListener("DOMContentLoaded", () => {
+    bindStrategyModuleButtons();
+
+    loadStrategyModules().catch(error => {
+        console.error("策略模块注册表初始化异常：", error);
+    });
+
+    scheduleSafeInterval(loadStrategyModules, 180000);
+});
+/* === YAOHENG_STRATEGY_MODULES_UI_END === */
