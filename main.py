@@ -32,6 +32,7 @@ import alpha_backtest
 import data_quality
 import alpha_idea_library
 import alpha_forward_tracker
+import alpha_selection_engine
 import decision_engine
 import event_scoring_engine
 import market_data
@@ -4661,6 +4662,30 @@ def system_status():
         },
 
 
+        "alpha_selection_engine": {
+            "enabled":
+                True,
+
+            "module_version":
+                getattr(
+                    alpha_selection_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "research_mode":
+                getattr(
+                    alpha_selection_engine,
+                    "RESEARCH_MODE",
+                    "simulation_only"
+                ),
+
+            "message":
+                "Alpha 候选筛选引擎已接入；完整数据请调用 /api/alpha-selection/latest 或 /api/alpha-selection/refresh"
+        },
+
+
+
         "internal_alpha_backtest": {
             "enabled":
                 True,
@@ -5958,6 +5983,276 @@ def alpha_forward_tracker_refresh(
                     exc
                 )
         })
+
+
+
+# ============================================================
+# API：Alpha 候选筛选
+#
+# 当前阶段：
+# - 读取 alpha_selection_engine.py 生成的 Alpha 评分与筛选结果。
+# - latest 为只读接口。
+# - refresh 会重新计算并写入 data/alpha_selection，因此需要 ADMIN_TOKEN。
+# - 只用于研究模拟，不执行真实交易。
+# ============================================================
+
+def load_latest_alpha_selection():
+    try:
+        latest_file = getattr(
+            alpha_selection_engine,
+            "LATEST_SELECTION_FILE",
+            None
+        )
+
+        if latest_file is None:
+            latest_file = getattr(
+                alpha_selection_engine,
+                "LATEST_ALPHA_SELECTION_FILE",
+                None
+            )
+
+        if latest_file is None:
+            latest_file = getattr(
+                alpha_selection_engine,
+                "LATEST_REPORT_FILE",
+                None
+            )
+
+        if (
+            latest_file is not None
+            and
+            latest_file.exists()
+        ):
+            payload = json.loads(
+                latest_file.read_text(
+                    encoding=
+                        "utf-8"
+                )
+            )
+
+            return {
+                "ok":
+                    True,
+
+                "module":
+                    "alpha_selection_engine",
+
+                "module_version":
+                    getattr(
+                        alpha_selection_engine,
+                        "MODULE_VERSION",
+                        "--"
+                    ),
+
+                "message":
+                    "最近一次 Alpha 候选筛选结果读取成功",
+
+                "from_cache":
+                    True,
+
+                "latest_file_exists":
+                    True,
+
+                "latest_file":
+                    str(
+                        latest_file
+                    ),
+
+                "selection":
+                    payload,
+
+                "summary":
+                    payload.get(
+                        "summary",
+                        {}
+                    )
+            }
+
+        return {
+            "ok":
+                False,
+
+            "module":
+                "alpha_selection_engine",
+
+            "module_version":
+                getattr(
+                    alpha_selection_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "尚未生成 Alpha 候选筛选结果",
+
+            "latest_file_exists":
+                False,
+
+            "selection":
+                None,
+
+            "summary":
+                {}
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "module":
+                "alpha_selection_engine",
+
+            "module_version":
+                getattr(
+                    alpha_selection_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "读取 Alpha 候选筛选结果失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "selection":
+                None,
+
+            "summary":
+                {}
+        }
+
+
+def refresh_alpha_selection_snapshot():
+    try:
+        if hasattr(
+            alpha_selection_engine,
+            "build_alpha_selection_snapshot"
+        ):
+            try:
+                return (
+                    alpha_selection_engine
+                    .build_alpha_selection_snapshot(
+                        write_file=
+                            True
+                    )
+                )
+
+            except TypeError:
+                return (
+                    alpha_selection_engine
+                    .build_alpha_selection_snapshot()
+                )
+
+        if hasattr(
+            alpha_selection_engine,
+            "run_alpha_selection"
+        ):
+            return (
+                alpha_selection_engine
+                .run_alpha_selection()
+            )
+
+        if hasattr(
+            alpha_selection_engine,
+            "select_alpha_candidates"
+        ):
+            return (
+                alpha_selection_engine
+                .select_alpha_candidates()
+            )
+
+        return {
+            "ok":
+                False,
+
+            "module":
+                "alpha_selection_engine",
+
+            "module_version":
+                getattr(
+                    alpha_selection_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "alpha_selection_engine 未暴露可调用的刷新函数",
+
+            "available_functions":
+                [
+                    name
+                    for name in dir(
+                        alpha_selection_engine
+                    )
+                    if (
+                        "selection" in name
+                        or
+                        "select" in name
+                        or
+                        "build" in name
+                        or
+                        "run" in name
+                    )
+                ]
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "module":
+                "alpha_selection_engine",
+
+            "module_version":
+                getattr(
+                    alpha_selection_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "刷新 Alpha 候选筛选结果失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+@app.get(
+    "/api/alpha-selection/latest"
+)
+def alpha_selection_latest():
+    return JSONResponse(
+        load_latest_alpha_selection()
+    )
+
+
+@app.post(
+    "/api/alpha-selection/refresh"
+)
+def alpha_selection_refresh(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    return JSONResponse(
+        refresh_alpha_selection_snapshot()
+    )
+
 
 
 
