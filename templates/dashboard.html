@@ -15,7 +15,7 @@
 
     <link
         rel="stylesheet"
-        href="/static/style.css?v=20260624-research-foundation"
+        href="/static/style.css?v=20260624-alpha-selection"
     >
 </head>
 
@@ -153,6 +153,13 @@
                     onclick="showView('research-foundation', this)"
                 >
                     研究基础设施
+                </div>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('alpha-selection', this)"
+                >
+                    Alpha 筛选台
                 </div>
 
                 <div
@@ -3000,6 +3007,262 @@
         </div>
 
 
+
+        <!-- ============================================== -->
+        <!-- Alpha 筛选台 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-alpha-selection"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <div class="decision-header">
+
+                    <div>
+
+                        <h2>
+                            Alpha 候选筛选台
+                        </h2>
+
+                        <p id="alphaSelectionMessage">
+                            状态：等待加载
+                        </p>
+
+                        <p
+                            id="alphaSelectionGeneratedAt"
+                            class="research-note"
+                        >
+                            最近筛选时间：--
+                        </p>
+
+                    </div>
+
+                    <div>
+
+                        <button
+                            id="alphaSelectionReadButton"
+                            class="gray"
+                            type="button"
+                        >
+                            读取最新筛选
+                        </button>
+
+                        <button
+                            id="alphaSelectionRefreshButton"
+                            class="purple"
+                            type="button"
+                        >
+                            重新筛选 Alpha
+                        </button>
+
+                    </div>
+
+                </div>
+
+                <p class="research-note">
+                    这里是 Alpha 从“候选思路”进入“可跟踪研究资产”之前的筛选层。系统会综合数据可用性、forward test 可行性、策略模块、解释性和数据需求，把候选 Alpha 分为优先观察、继续跟踪、暂缓和数据不足。当前仅用于研究模拟，不执行真实交易。
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>候选 Alpha 总数</p>
+                    <h2 id="alphaSelectionAlphaCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>优先进入 Forward Test</p>
+                    <h2 id="alphaSelectionSelectedCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>观察名单</p>
+                    <h2 id="alphaSelectionWatchCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>仍需历史数据</p>
+                    <h2 id="alphaSelectionNeedsMoreHistoryCount">0</h2>
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>暂不选择</p>
+                    <h2 id="alphaSelectionNotSelectedCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>平均筛选分</p>
+                    <h2 id="alphaSelectionAverageScore">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>最高筛选分</p>
+                    <h2 id="alphaSelectionTopScore">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>筛选版本</p>
+                    <h2
+                        id="alphaSelectionVersion"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    筛选结论
+                </h2>
+
+                <div
+                    class="summary-box"
+                    id="alphaSelectionSummaryBox"
+                >
+
+                    <div class="summary-item">
+                        等待 Alpha 筛选结果。
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    优先进入 Forward Test
+                </h2>
+
+                <p class="research-note">
+                    这部分 Alpha 已经具备较好的数据条件和解释性，适合进入 forward test 台账继续观察。它们不是买入信号，而是待验证的收益来源。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Alpha ID</th>
+                                <th>名称</th>
+                                <th>筛选分</th>
+                                <th>策略模块</th>
+                                <th>筛选桶</th>
+                                <th>建议动作</th>
+                                <th>可计算</th>
+                                <th>可前向观察</th>
+                                <th>理由</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="alphaSelectionTopTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    观察名单
+                </h2>
+
+                <p class="research-note">
+                    这部分 Alpha 暂时不直接进入优先 forward test，但值得保留观察。后续数据覆盖提升、模块互补性增强或回测验证通过后，可以重新升级。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Alpha ID</th>
+                                <th>名称</th>
+                                <th>筛选分</th>
+                                <th>策略模块</th>
+                                <th>筛选桶</th>
+                                <th>建议动作</th>
+                                <th>主要缺口</th>
+                                <th>备注</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="alphaSelectionWatchTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    数据不足 / 暂缓 Alpha
+                </h2>
+
+                <p class="research-note">
+                    这部分 Alpha 不是永久放弃，主要因为当前历史覆盖、可计算性、forward test 条件或解释性不足。等数据质量提升后可以重新进入筛选。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>Alpha ID</th>
+                                <th>名称</th>
+                                <th>筛选分</th>
+                                <th>状态</th>
+                                <th>需要数据</th>
+                                <th>暂缓原因</th>
+                                <th>后续处理</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="alphaSelectionDeferredTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+        </div>
+
+
         <!-- ============================================== -->
         <!-- 我的 Alpha 库 -->
         <!-- ============================================== -->
@@ -4166,7 +4429,7 @@
 </div>
 
 
-<script src="/static/dashboard.js?v=20260624-research-foundation"></script>
+<script src="/static/dashboard.js?v=20260624-alpha-selection"></script>
 
 </body>
 
