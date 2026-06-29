@@ -33,6 +33,7 @@ import data_quality
 import alpha_idea_library
 import alpha_forward_tracker
 import alpha_selection_engine
+import strategy_module_registry
 import decision_engine
 import event_scoring_engine
 import market_data
@@ -4686,6 +4687,30 @@ def system_status():
 
 
 
+
+        "strategy_module_registry": {
+            "enabled":
+                True,
+
+            "module_version":
+                getattr(
+                    strategy_module_registry,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "research_mode":
+                getattr(
+                    strategy_module_registry,
+                    "RESEARCH_MODE",
+                    "simulation_only"
+                ),
+
+            "message":
+                "策略模块注册表已接入；完整数据请调用 /api/strategy-modules/latest、/api/strategy-modules/refresh 或 /api/strategy-modules/portfolio-ready"
+        },
+
+
         "internal_alpha_backtest": {
             "enabled":
                 True,
@@ -6253,6 +6278,560 @@ def alpha_selection_refresh(
         refresh_alpha_selection_snapshot()
     )
 
+
+
+
+
+# === YAOHENG_STRATEGY_MODULE_REGISTRY_API_START ===
+# ============================================================
+# API：策略模块注册表
+#
+# 当前阶段：
+# - 只用于研究模拟。
+# - latest / portfolio-ready / detail 为只读接口。
+# - refresh 会重新生成并写入 data/strategy_module_registry，因此需要 ADMIN_TOKEN。
+# - 该模块是 portfolio_allocator.py 和后续 strategy_review.py 的上游。
+# ============================================================
+
+def load_latest_strategy_module_registry_snapshot():
+    try:
+        if hasattr(
+            strategy_module_registry,
+            "get_strategy_module_registry_latest"
+        ):
+            return (
+                strategy_module_registry
+                .get_strategy_module_registry_latest()
+            )
+
+        if hasattr(
+            strategy_module_registry,
+            "load_latest_strategy_module_registry"
+        ):
+            return (
+                strategy_module_registry
+                .load_latest_strategy_module_registry()
+            )
+
+        latest_file = (
+            getattr(
+                strategy_module_registry,
+                "LATEST_REGISTRY_FILE",
+                None
+            )
+            or
+            getattr(
+                strategy_module_registry,
+                "LATEST_STRATEGY_MODULE_FILE",
+                None
+            )
+            or
+            getattr(
+                strategy_module_registry,
+                "LATEST_FILE",
+                None
+            )
+        )
+
+        if (
+            latest_file is not None
+            and
+            latest_file.exists()
+        ):
+            payload = json.loads(
+                latest_file.read_text(
+                    encoding=
+                        "utf-8"
+                )
+            )
+
+            return {
+                "ok":
+                    True,
+
+                "module":
+                    "strategy_module_registry",
+
+                "module_version":
+                    getattr(
+                        strategy_module_registry,
+                        "MODULE_VERSION",
+                        "--"
+                    ),
+
+                "message":
+                    "最近一次策略模块注册表读取成功",
+
+                "from_cache":
+                    True,
+
+                "registry":
+                    payload,
+
+                "summary":
+                    payload.get(
+                        "summary",
+                        {}
+                    )
+            }
+
+        return {
+            "ok":
+                False,
+
+            "module":
+                "strategy_module_registry",
+
+            "module_version":
+                getattr(
+                    strategy_module_registry,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "尚未生成策略模块注册表",
+
+            "from_cache":
+                False,
+
+            "registry":
+                None,
+
+            "summary":
+                {}
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "module":
+                "strategy_module_registry",
+
+            "module_version":
+                getattr(
+                    strategy_module_registry,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "读取策略模块注册表失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "registry":
+                None,
+
+            "summary":
+                {}
+        }
+
+
+def refresh_strategy_module_registry_snapshot():
+    try:
+        if hasattr(
+            strategy_module_registry,
+            "refresh_strategy_module_registry"
+        ):
+            return (
+                strategy_module_registry
+                .refresh_strategy_module_registry()
+            )
+
+        if hasattr(
+            strategy_module_registry,
+            "build_strategy_module_registry_snapshot"
+        ):
+            try:
+                return (
+                    strategy_module_registry
+                    .build_strategy_module_registry_snapshot(
+                        write_file=
+                            True
+                    )
+                )
+
+            except TypeError:
+                return (
+                    strategy_module_registry
+                    .build_strategy_module_registry_snapshot()
+                )
+
+        if hasattr(
+            strategy_module_registry,
+            "build_registry_snapshot"
+        ):
+            return (
+                strategy_module_registry
+                .build_registry_snapshot()
+            )
+
+        return {
+            "ok":
+                False,
+
+            "module":
+                "strategy_module_registry",
+
+            "module_version":
+                getattr(
+                    strategy_module_registry,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "strategy_module_registry 未暴露可调用的刷新函数",
+
+            "available_functions":
+                [
+                    name
+                    for name in dir(
+                        strategy_module_registry
+                    )
+                    if (
+                        "registry" in name
+                        or
+                        "strategy" in name
+                        or
+                        "build" in name
+                        or
+                        "refresh" in name
+                        or
+                        "load" in name
+                    )
+                ]
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "module":
+                "strategy_module_registry",
+
+            "module_version":
+                getattr(
+                    strategy_module_registry,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "刷新策略模块注册表失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
+def get_strategy_module_registry_payload():
+    payload = (
+        load_latest_strategy_module_registry_snapshot()
+    )
+
+    registry = (
+        payload.get(
+            "registry"
+        )
+        or
+        payload.get(
+            "strategy_module_registry"
+        )
+        or
+        payload
+        or
+        {}
+    )
+
+    return registry
+
+
+def get_strategy_module_rows_from_registry_payload():
+    registry = (
+        get_strategy_module_registry_payload()
+    )
+
+    candidates = [
+        registry.get(
+            "strategy_modules"
+        ),
+
+        registry.get(
+            "modules"
+        ),
+
+        registry.get(
+            "rows"
+        ),
+
+        registry.get(
+            "items"
+        )
+    ]
+
+    for value in candidates:
+        if isinstance(
+            value,
+            list
+        ):
+            return value
+
+    return []
+
+
+@app.get(
+    "/api/strategy-modules/latest"
+)
+def strategy_modules_latest():
+    return JSONResponse(
+        load_latest_strategy_module_registry_snapshot()
+    )
+
+
+@app.post(
+    "/api/strategy-modules/refresh"
+)
+def strategy_modules_refresh(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    return JSONResponse(
+        refresh_strategy_module_registry_snapshot()
+    )
+
+
+@app.get(
+    "/api/strategy-modules/portfolio-ready"
+)
+def strategy_modules_portfolio_ready():
+    try:
+        if hasattr(
+            strategy_module_registry,
+            "get_strategy_modules_for_portfolio"
+        ):
+            rows = (
+                strategy_module_registry
+                .get_strategy_modules_for_portfolio()
+            )
+
+        else:
+            rows = [
+                item
+                for item in get_strategy_module_rows_from_registry_payload()
+                if (
+                    item.get(
+                        "portfolio_ready"
+                    )
+                    is True
+                    or
+                    item.get(
+                        "can_enter_portfolio"
+                    )
+                    is True
+                    or
+                    item.get(
+                        "eligible_for_portfolio"
+                    )
+                    is True
+                )
+            ]
+
+        return JSONResponse({
+            "ok":
+                True,
+
+            "module":
+                "strategy_module_registry",
+
+            "module_version":
+                getattr(
+                    strategy_module_registry,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "research_mode":
+                getattr(
+                    strategy_module_registry,
+                    "RESEARCH_MODE",
+                    "simulation_only"
+                ),
+
+            "message":
+                "已读取允许进入模拟组合配置的策略模块",
+
+            "portfolio_ready_count":
+                len(
+                    rows
+                ),
+
+            "strategy_modules":
+                rows
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "读取组合可用策略模块失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "portfolio_ready_count":
+                0,
+
+            "strategy_modules":
+                []
+        })
+
+
+@app.get(
+    "/api/strategy-modules/{module_id}"
+)
+def strategy_module_detail(
+    module_id: str
+):
+    try:
+        clean_module_id = (
+            str(
+                module_id
+            )
+            .strip()
+        )
+
+        if hasattr(
+            strategy_module_registry,
+            "get_strategy_module_by_id"
+        ):
+            item = (
+                strategy_module_registry
+                .get_strategy_module_by_id(
+                    clean_module_id
+                )
+            )
+
+        else:
+            item = None
+
+            for row in get_strategy_module_rows_from_registry_payload():
+                row_id = (
+                    row.get(
+                        "module_id"
+                    )
+                    or
+                    row.get(
+                        "strategy_module_id"
+                    )
+                    or
+                    row.get(
+                        "id"
+                    )
+                )
+
+                if str(
+                    row_id
+                ) == clean_module_id:
+                    item = row
+                    break
+
+        if item is None:
+            return JSONResponse(
+                {
+                    "ok":
+                        False,
+
+                    "module":
+                        "strategy_module_registry",
+
+                    "module_version":
+                        getattr(
+                            strategy_module_registry,
+                            "MODULE_VERSION",
+                            "--"
+                        ),
+
+                    "message":
+                        "未找到指定策略模块",
+
+                    "module_id":
+                        clean_module_id,
+
+                    "strategy_module":
+                        None
+                },
+
+                status_code=
+                    404
+            )
+
+        return JSONResponse({
+            "ok":
+                True,
+
+            "module":
+                "strategy_module_registry",
+
+            "module_version":
+                getattr(
+                    strategy_module_registry,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "策略模块详情读取成功",
+
+            "module_id":
+                clean_module_id,
+
+            "strategy_module":
+                item
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "读取策略模块详情失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "module_id":
+                module_id,
+
+            "strategy_module":
+                None
+        })
+
+# === YAOHENG_STRATEGY_MODULE_REGISTRY_API_END ===
 
 
 
