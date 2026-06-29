@@ -155,6 +155,14 @@
                     研究基础设施
                 </div>
 
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('strategy-modules', this)"
+                >
+                    策略模块
+                </div>
+
                 <div
                     class="menu-item nav-subitem"
                     onclick="showView('alpha-selection', this)"
@@ -3264,6 +3272,244 @@
 
 
         <!-- ============================================== -->
+        <!-- 策略模块注册表 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-strategy-modules"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <div class="decision-header">
+
+                    <div>
+
+                        <h2>
+                            策略模块注册表
+                        </h2>
+
+                        <p id="strategyModuleRegistryMessage">
+                            状态：等待加载
+                        </p>
+
+                        <p
+                            id="strategyModuleRegistryGeneratedAt"
+                            class="research-note"
+                        >
+                            最近生成时间：--
+                        </p>
+
+                    </div>
+
+                    <div>
+
+                        <button
+                            id="strategyModuleRegistryReadButton"
+                            class="gray"
+                            type="button"
+                        >
+                            读取最新策略模块
+                        </button>
+
+                        <button
+                            id="strategyModuleRegistryRefreshButton"
+                            class="purple"
+                            type="button"
+                        >
+                            刷新策略模块注册表
+                        </button>
+
+                    </div>
+
+                </div>
+
+                <p class="research-note">
+                    这里是 Alpha 研究和组合配置之间的策略模块层。Alpha 是收益来源，策略模块负责把可解释 Alpha、适用市场环境、风险特征和组合用途整理成可分配的模拟策略单元。当前仅用于研究模拟，不执行真实交易。
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>策略模块总数</p>
+                    <h2 id="strategyModuleCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>可进组合</p>
+                    <h2 id="strategyModulePortfolioReadyCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>运行中 / 可用</p>
+                    <h2 id="strategyModuleActiveCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>需继续观察</p>
+                    <h2 id="strategyModuleNeedsReviewCount">0</h2>
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>低相关模块</p>
+                    <h2 id="strategyModuleLowCorrelationCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>平均模块分</p>
+                    <h2 id="strategyModuleAverageScore">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>Alpha 来源数</p>
+                    <h2 id="strategyModuleAlphaSourceCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>研究模式</p>
+                    <h2
+                        id="strategyModuleResearchMode"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    策略模块说明
+                </h2>
+
+                <div
+                    class="summary-box"
+                    id="strategyModuleRegistrySummary"
+                >
+
+                    <div class="summary-item">
+                        等待策略模块注册表。
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    策略模块列表
+                </h2>
+
+                <p class="research-note">
+                    重点看模块状态、收益来源、适用环境、风险标签、组合用途和是否可进入组合。后续 portfolio_allocator.py 会从这里读取可用模块，并结合相关性和回撤约束做模拟仓位分配。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>模块 ID</th>
+                                <th>模块名称</th>
+                                <th>类别</th>
+                                <th>状态</th>
+                                <th>模块分</th>
+                                <th>收益来源</th>
+                                <th>适用环境</th>
+                                <th>风险标签</th>
+                                <th>组合用途</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="strategyModuleTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    可进入模拟组合的模块
+                </h2>
+
+                <p class="research-note">
+                    这里筛选出可以进入组合配置层的策略模块。进入组合不代表真实买入，只代表该模块具备足够解释性、数据基础和风险约束，可以作为模拟资产管理的一部分。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>模块 ID</th>
+                                <th>模块名称</th>
+                                <th>目标权重</th>
+                                <th>最大权重</th>
+                                <th>相关性要求</th>
+                                <th>回撤约束</th>
+                                <th>启用条件</th>
+                                <th>停用 / 降权条件</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="strategyModulePortfolioReadyTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    模块详情与组合衔接
+                </h2>
+
+                <div
+                    class="summary-box"
+                    id="strategyModuleDetailBox"
+                >
+
+                    <div class="summary-item">
+                        点击或刷新后，这里展示策略模块的解释、失效场景、组合用途和下一步动作。
+                    </div>
+
+                </div>
+
+            </section>
+
+        </div>
+
+
+
+        <!-- ============================================== -->
         <!-- 我的 Alpha 库 -->
         <!-- ============================================== -->
 
@@ -4429,7 +4675,7 @@
 </div>
 
 
-<script src="/static/dashboard.js?v=20260624-alpha-selection"></script>
+<script src="/static/dashboard.js?v=20260629-strategy-modules"></script>
 
 </body>
 
