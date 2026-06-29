@@ -10720,3 +10720,711 @@ async function loadResearchFoundation() {
 }
 /* === YAOHENG_ALPHA_FORWARD_TRACKER_UI_V2_END === */
 
+/* === YAOHENG_ALPHA_SELECTION_FRONTEND_START === */
+/* ==========================================================
+   Alpha 候选筛选台前端展示层
+
+   目的：
+   1. 读取 /api/alpha-selection/latest。
+   2. 刷新 /api/alpha-selection/refresh。
+   3. 展示 top / watch / deferred 三类 Alpha 候选。
+   4. 不删除、不替换现有 Alpha 库、研究基础设施、回测、决策中心和组合仓位逻辑。
+   ========================================================== */
+
+function alphaSelectionArray(value) {
+    return Array.isArray(value) ? value : [];
+}
+
+function alphaSelectionObject(value) {
+    return (
+        value
+        &&
+        typeof value === "object"
+        &&
+        !Array.isArray(value)
+    )
+        ? value
+        : {};
+}
+
+function alphaSelectionNumberText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return number.toFixed(digits);
+}
+
+function alphaSelectionPercentText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return `${number.toFixed(digits)}%`;
+}
+
+function alphaSelectionBoolText(value) {
+    return value === true ? "是" : "否";
+}
+
+function alphaSelectionBoolBadgeClass(value) {
+    return value === true ? "green" : "blue";
+}
+
+function alphaSelectionBadgeClass(value) {
+    const text = String(value || "");
+
+    if (
+        text.includes("selected")
+        ||
+        text.includes("top")
+        ||
+        text.includes("通过")
+        ||
+        text.includes("优先")
+    ) {
+        return "green";
+    }
+
+    if (
+        text.includes("watch")
+        ||
+        text.includes("观察")
+        ||
+        text.includes("候选")
+    ) {
+        return "blue";
+    }
+
+    if (
+        text.includes("defer")
+        ||
+        text.includes("推迟")
+        ||
+        text.includes("需要")
+    ) {
+        return "amber";
+    }
+
+    if (
+        text.includes("reject")
+        ||
+        text.includes("失败")
+        ||
+        text.includes("回避")
+    ) {
+        return "red";
+    }
+
+    return "purple";
+}
+
+function alphaSelectionSourceText(value) {
+    const text = String(value || "");
+
+    if (text === "public_template") {
+        return "公共模板";
+    }
+
+    if (text === "yaoheng_internal") {
+        return "曜衡内部";
+    }
+
+    if (
+        text === "worldquant_brain"
+        ||
+        text === "worldquant_brain_submitted"
+    ) {
+        return "Brain Submitted";
+    }
+
+    if (text === "alpha_idea_library") {
+        return "Alpha 候选池";
+    }
+
+    return text || "--";
+}
+
+function alphaSelectionExtractPayload(data) {
+    if (
+        data
+        &&
+        data.selection
+        &&
+        typeof data.selection === "object"
+    ) {
+        return data.selection;
+    }
+
+    if (
+        data
+        &&
+        data.alpha_selection
+        &&
+        typeof data.alpha_selection === "object"
+    ) {
+        return data.alpha_selection;
+    }
+
+    return data || {};
+}
+
+function alphaSelectionRowsFromPayload(payload) {
+    const candidates = [
+        payload.selected_alphas,
+        payload.top_selected_alphas,
+        payload.top_selected,
+        payload.top_rows,
+        payload.selected,
+        payload.rows,
+        payload.items,
+        payload.alphas
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function alphaSelectionWatchRows(payload) {
+    const candidates = [
+        payload.watchlist_alphas,
+        payload.watch_alphas,
+        payload.watch_rows,
+        payload.watchlist
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function alphaSelectionDeferredRows(payload) {
+    const candidates = [
+        payload.deferred_alphas,
+        payload.deferred_rows,
+        payload.rejected_alphas,
+        payload.needs_more_history,
+        payload.not_selected
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function alphaSelectionReasonText(item) {
+    const reasons = alphaSelectionArray(item.reasons);
+
+    if (reasons.length) {
+        return reasons.join("；");
+    }
+
+    return (
+        item.reason
+        ||
+        item.selection_reason
+        ||
+        item.message
+        ||
+        item.expected_edge
+        ||
+        "--"
+    );
+}
+
+function alphaSelectionScore(item) {
+    return (
+        item.selection_score
+        ??
+        item.composite_score
+        ??
+        item.total_score
+        ??
+        item.score
+        ??
+        "--"
+    );
+}
+
+function alphaSelectionStatus(item) {
+    return (
+        item.selection_status
+        ||
+        item.status
+        ||
+        item.bucket
+        ||
+        "--"
+    );
+}
+
+function alphaSelectionAlphaId(item) {
+    return (
+        item.alpha_id
+        ||
+        item.id
+        ||
+        item.alpha_name
+        ||
+        "--"
+    );
+}
+
+function alphaSelectionAlphaName(item) {
+    return (
+        item.name
+        ||
+        item.alpha_name
+        ||
+        item.research_name
+        ||
+        "--"
+    );
+}
+
+function alphaSelectionStrategyModule(item) {
+    return (
+        item.strategy_module
+        ||
+        item.module
+        ||
+        item.category
+        ||
+        "--"
+    );
+}
+
+function renderAlphaSelectionEmpty(message) {
+    setText(
+        "alphaSelectionMessage",
+        `状态：${message || "等待 Alpha 筛选结果"}`
+    );
+
+    setText(
+        "alphaSelectionGeneratedAt",
+        "最近生成时间：--"
+    );
+
+    [
+        "alphaSelectionSelectedCount",
+        "alphaSelectionWatchCount",
+        "alphaSelectionDeferredCount",
+        "alphaSelectionCandidateCount",
+        "alphaSelectionForwardReadyCount",
+        "alphaSelectionBacktestReadyCount",
+        "alphaSelectionAverageScore",
+        "alphaSelectionVersion"
+    ].forEach(id => {
+        setText(id, id === "alphaSelectionVersion" ? "--" : 0);
+    });
+
+    [
+        ["alphaSelectionTopTable", 10, "暂无优先 Alpha 候选。"],
+        ["alphaSelectionWatchTable", 10, "暂无观察 Alpha 候选。"],
+        ["alphaSelectionDeferredTable", 10, "暂无推迟 Alpha 候选。"]
+    ].forEach(([id, colspan, emptyText]) => {
+        const table = document.getElementById(id);
+
+        if (table) {
+            table.innerHTML = `
+                <tr>
+                    <td colspan="${colspan}">
+                        ${esc(message || emptyText)}
+                    </td>
+                </tr>
+            `;
+        }
+    });
+
+    const summaryBox = document.getElementById("alphaSelectionSummaryBox");
+
+    if (summaryBox) {
+        summaryBox.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "等待 Alpha 筛选结果。")}
+            </div>
+        `;
+    }
+}
+
+function renderAlphaSelectionSummary(payload, data) {
+    const summary = alphaSelectionObject(payload.summary);
+    const topRows = alphaSelectionRowsFromPayload(payload);
+    const watchRows = alphaSelectionWatchRows(payload);
+    const deferredRows = alphaSelectionDeferredRows(payload);
+
+    const candidateCount = (
+        summary.candidate_count
+        ??
+        summary.alpha_idea_count
+        ??
+        summary.total_candidate_count
+        ??
+        topRows.length + watchRows.length + deferredRows.length
+    );
+
+    const selectedCount = (
+        summary.selected_count
+        ??
+        summary.top_selected_count
+        ??
+        topRows.length
+    );
+
+    const watchCount = (
+        summary.watch_count
+        ??
+        summary.watchlist_count
+        ??
+        watchRows.length
+    );
+
+    const deferredCount = (
+        summary.deferred_count
+        ??
+        summary.rejected_count
+        ??
+        deferredRows.length
+    );
+
+    setText(
+        "alphaSelectionMessage",
+        `状态：${payload.message || data.message || "Alpha 候选筛选结果读取成功"}`
+        + ` ｜ 来源：${data.from_cache ? "缓存" : "实时生成"}`
+        + ` ｜ 优先 ${selectedCount} ｜ 观察 ${watchCount} ｜ 推迟 ${deferredCount}`
+    );
+
+    setText(
+        "alphaSelectionGeneratedAt",
+        `最近生成时间：${friendlyTime(payload.generated_at, "--")}`
+    );
+
+    setText(
+        "alphaSelectionSelectedCount",
+        selectedCount
+    );
+
+    setText(
+        "alphaSelectionWatchCount",
+        watchCount
+    );
+
+    setText(
+        "alphaSelectionDeferredCount",
+        deferredCount
+    );
+
+    setText(
+        "alphaSelectionCandidateCount",
+        candidateCount
+    );
+
+    setText(
+        "alphaSelectionForwardReadyCount",
+        summary.forward_ready_count ?? summary.can_forward_test_count ?? 0
+    );
+
+    setText(
+        "alphaSelectionBacktestReadyCount",
+        summary.backtest_ready_count ?? summary.can_backtest_count ?? 0
+    );
+
+    setText(
+        "alphaSelectionAverageScore",
+        alphaSelectionNumberText(summary.average_selection_score ?? summary.average_score, 2)
+    );
+
+    setText(
+        "alphaSelectionVersion",
+        payload.module_version || data.module_version || "--"
+    );
+
+    const summaryBox = document.getElementById("alphaSelectionSummaryBox");
+
+    if (summaryBox) {
+        const statusCounts = alphaSelectionObject(summary.status_counts);
+        const moduleCounts = alphaSelectionObject(summary.strategy_module_counts);
+
+        summaryBox.innerHTML = `
+            <div class="summary-item">
+                <strong>筛选说明</strong>：
+                Alpha 筛选台只决定哪些 Alpha 值得进入观察、forward test 或未来回测，不直接生成买卖指令。
+            </div>
+
+            <div class="summary-item">
+                <strong>状态分布</strong>：
+                ${
+                    Object.keys(statusCounts).length
+                        ? Object.entries(statusCounts).map(([key, value]) => `${key} ${value}`).join(" ｜ ")
+                        : "暂无状态统计"
+                }
+            </div>
+
+            <div class="summary-item">
+                <strong>策略模块分布</strong>：
+                ${
+                    Object.keys(moduleCounts).length
+                        ? Object.entries(moduleCounts).map(([key, value]) => `${key} ${value}`).join(" ｜ ")
+                        : "暂无模块统计"
+                }
+            </div>
+        `;
+    }
+}
+
+function renderAlphaSelectionTable(tableId, rows, emptyText) {
+    const table = document.getElementById(tableId);
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="10">
+                    ${esc(emptyText)}
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 120).forEach(item => {
+        const status = alphaSelectionStatus(item);
+        const canForward = (
+            item.can_forward_test_now
+            ??
+            item.can_forward_test
+            ??
+            false
+        );
+
+        const canBacktest = (
+            item.can_backtest_now
+            ??
+            item.can_backtest
+            ??
+            false
+        );
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(alphaSelectionAlphaId(item))}</strong>
+                </td>
+
+                <td>
+                    ${esc(alphaSelectionAlphaName(item))}
+                    <div class="muted-text">
+                        ${esc(alphaSelectionSourceText(item.source))}
+                    </div>
+                </td>
+
+                <td>
+                    <span class="badge ${alphaSelectionBadgeClass(status)}">
+                        ${esc(status)}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(alphaSelectionStrategyModule(item))}
+                </td>
+
+                <td>
+                    <strong>${esc(alphaSelectionNumberText(alphaSelectionScore(item), 2))}</strong>
+                </td>
+
+                <td>
+                    ${esc(alphaSelectionNumberText(item.priority_score ?? item.priority, 2))}
+                </td>
+
+                <td>
+                    <span class="badge ${alphaSelectionBoolBadgeClass(canForward)}">
+                        ${esc(alphaSelectionBoolText(canForward))}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${alphaSelectionBoolBadgeClass(canBacktest)}">
+                        ${esc(alphaSelectionBoolText(canBacktest))}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(
+                        alphaSelectionArray(item.symbols).join(" / ")
+                        ||
+                        item.symbol
+                        ||
+                        item.benchmark_symbol
+                        ||
+                        "--"
+                    )}
+                </td>
+
+                <td class="expr">
+                    ${esc(alphaSelectionReasonText(item))}
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function renderAlphaSelection(data) {
+    const panelExists = document.getElementById("alphaSelectionMessage");
+
+    if (!panelExists) {
+        return;
+    }
+
+    if (!data || data.ok === false) {
+        renderAlphaSelectionEmpty(
+            data?.message || "读取 Alpha 候选筛选结果失败。"
+        );
+
+        return;
+    }
+
+    const payload = alphaSelectionExtractPayload(data);
+
+    if (!payload || Object.keys(payload).length === 0 || payload.ok === false) {
+        renderAlphaSelectionEmpty(
+            payload?.message || data.message || "Alpha 候选筛选结果为空。"
+        );
+
+        return;
+    }
+
+    const topRows = alphaSelectionRowsFromPayload(payload);
+    const watchRows = alphaSelectionWatchRows(payload);
+    const deferredRows = alphaSelectionDeferredRows(payload);
+
+    renderAlphaSelectionSummary(payload, data);
+
+    renderAlphaSelectionTable(
+        "alphaSelectionTopTable",
+        topRows,
+        "暂无优先 Alpha 候选。"
+    );
+
+    renderAlphaSelectionTable(
+        "alphaSelectionWatchTable",
+        watchRows,
+        "暂无观察 Alpha 候选。"
+    );
+
+    renderAlphaSelectionTable(
+        "alphaSelectionDeferredTable",
+        deferredRows,
+        "暂无推迟 Alpha 候选。"
+    );
+}
+
+async function loadAlphaSelection() {
+    const data = await fetchJsonSingleFlight(
+        "/api/alpha-selection/latest",
+        {
+            timeoutMs: 90000
+        }
+    );
+
+    renderAlphaSelection(data);
+}
+
+async function refreshAlphaSelection() {
+    await runAdminAction("/api/alpha-selection/refresh", async () => {
+        const data = await fetchAdminJson(
+            "/api/alpha-selection/refresh",
+            {
+                method: "POST",
+                timeoutMs: 180000
+            }
+        );
+
+        alert(data.message || "Alpha 候选筛选刷新请求已完成");
+
+        renderAlphaSelection(data);
+
+        return data;
+    });
+}
+
+function bindAlphaSelectionButtons() {
+    const readButton = document.getElementById("alphaSelectionReadButton");
+
+    if (
+        readButton
+        &&
+        readButton.dataset.alphaSelectionBound !== "true"
+    ) {
+        readButton.addEventListener("click", () => {
+            loadAlphaSelection().catch(error => {
+                console.error("Alpha 筛选台读取异常：", error);
+            });
+        });
+
+        readButton.dataset.alphaSelectionBound = "true";
+    }
+
+    const refreshButton = document.getElementById("alphaSelectionRefreshButton");
+
+    if (
+        refreshButton
+        &&
+        refreshButton.dataset.alphaSelectionBound !== "true"
+    ) {
+        refreshButton.addEventListener("click", () => {
+            refreshAlphaSelection().catch(error => {
+                console.error("Alpha 筛选台刷新异常：", error);
+            });
+        });
+
+        refreshButton.dataset.alphaSelectionBound = "true";
+    }
+}
+
+const showViewBeforeAlphaSelection = showView;
+
+showView = function(name, element) {
+    showViewBeforeAlphaSelection(name, element);
+
+    if (name === "alpha-selection") {
+        bindAlphaSelectionButtons();
+
+        loadAlphaSelection().catch(error => {
+            console.error("Alpha 筛选台加载异常：", error);
+        });
+    }
+};
+
+window.addEventListener("DOMContentLoaded", () => {
+    bindAlphaSelectionButtons();
+
+    loadAlphaSelection().catch(error => {
+        console.error("Alpha 筛选台初始化异常：", error);
+    });
+
+    scheduleSafeInterval(loadAlphaSelection, 180000);
+});
+/* === YAOHENG_ALPHA_SELECTION_FRONTEND_END === */
