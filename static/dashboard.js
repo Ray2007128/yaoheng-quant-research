@@ -12263,3 +12263,1218 @@ window.addEventListener("DOMContentLoaded", () => {
     scheduleSafeInterval(loadStrategyModules, 180000);
 });
 /* === YAOHENG_STRATEGY_MODULES_UI_END === */
+
+/* === YAOHENG_MODULE_CORRELATION_UI_START === */
+/* ==========================================================
+   策略模块相关性展示层
+
+   目的：
+   1. 读取 /api/module-correlation/status。
+   2. 读取 /api/module-correlation/latest。
+   3. 读取 /api/module-correlation/pairs。
+   4. 读取 /api/module-correlation/portfolio-ready。
+   5. 读取 /api/module-correlation/weight-caps。
+   6. 支持 /api/module-correlation/refresh 手动刷新。
+   7. 不删除、不替换现有 Alpha、策略模块、决策中心、组合仓位和模拟持仓逻辑。
+
+   前端只展示结果，不计算相关性。
+   相关性计算逻辑在 module_correlation.py：
+   - 有共同 forward/backtest 收益样本时，显示 empirical_correlation。
+   - 样本不足时，显示 structural_similarity。
+   - 不伪造收益相关性。
+   ========================================================== */
+
+function moduleCorrelationArray(value) {
+    return Array.isArray(value) ? value : [];
+}
+
+function moduleCorrelationObject(value) {
+    return (
+        value
+        &&
+        typeof value === "object"
+        &&
+        !Array.isArray(value)
+    )
+        ? value
+        : {};
+}
+
+function moduleCorrelationNumberText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return number.toFixed(digits);
+}
+
+function moduleCorrelationPctText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    if (number >= -1 && number <= 1) {
+        return `${(number * 100).toFixed(digits)}%`;
+    }
+
+    return `${number.toFixed(digits)}%`;
+}
+
+function moduleCorrelationBoolText(value) {
+    return value === true ? "是" : "否";
+}
+
+function moduleCorrelationBoolBadgeClass(value) {
+    return value === true ? "green" : "blue";
+}
+
+function moduleCorrelationBadgeClass(value) {
+    const text = String(value || "").toLowerCase();
+
+    if (
+        text.includes("low")
+        ||
+        text.includes("diversifier")
+        ||
+        text.includes("portfolio_ready")
+        ||
+        text.includes("可")
+    ) {
+        return "green";
+    }
+
+    if (
+        text.includes("medium")
+        ||
+        text.includes("watch")
+        ||
+        text.includes("observe")
+        ||
+        text.includes("观察")
+    ) {
+        return "blue";
+    }
+
+    if (
+        text.includes("high")
+        ||
+        text.includes("overlap")
+        ||
+        text.includes("concentrated")
+        ||
+        text.includes("cap")
+        ||
+        text.includes("重叠")
+    ) {
+        return "amber";
+    }
+
+    if (
+        text.includes("critical")
+        ||
+        text.includes("blocked")
+        ||
+        text.includes("reject")
+        ||
+        text.includes("风险")
+    ) {
+        return "red";
+    }
+
+    return "purple";
+}
+
+function moduleCorrelationRiskText(value) {
+    const text = String(value || "").toLowerCase();
+
+    if (text === "low") {
+        return "低";
+    }
+
+    if (text === "medium") {
+        return "中";
+    }
+
+    if (text === "high") {
+        return "高";
+    }
+
+    if (text === "critical") {
+        return "严重";
+    }
+
+    return value || "--";
+}
+
+function moduleCorrelationStatusText(value) {
+    const text = String(value || "");
+
+    if (text === "empirical") {
+        return "经验相关性";
+    }
+
+    if (text === "structural_only") {
+        return "仅结构相似";
+    }
+
+    if (text === "insufficient_samples") {
+        return "样本不足";
+    }
+
+    if (text === "low_correlation_candidate") {
+        return "低相关候选";
+    }
+
+    if (text === "high_overlap_risk") {
+        return "高重叠风险";
+    }
+
+    if (text === "portfolio_ready") {
+        return "可进组合";
+    }
+
+    return text || "--";
+}
+
+function moduleCorrelationExtractPayload(data) {
+    if (
+        data
+        &&
+        data.module_correlation
+        &&
+        typeof data.module_correlation === "object"
+    ) {
+        return data.module_correlation;
+    }
+
+    if (
+        data
+        &&
+        data.correlation
+        &&
+        typeof data.correlation === "object"
+    ) {
+        return data.correlation;
+    }
+
+    if (
+        data
+        &&
+        data.snapshot
+        &&
+        typeof data.snapshot === "object"
+    ) {
+        return data.snapshot;
+    }
+
+    return data || {};
+}
+
+function moduleCorrelationPairRows(data) {
+    const payload = moduleCorrelationExtractPayload(data);
+
+    const candidates = [
+        payload.correlation_pairs,
+        payload.module_correlation_pairs,
+        payload.pairs,
+        payload.rows,
+        payload.items,
+        data?.correlation_pairs,
+        data?.pairs,
+        data?.rows
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function moduleCorrelationPortfolioReadyRows(data) {
+    const payload = moduleCorrelationExtractPayload(data);
+
+    const candidates = [
+        payload.portfolio_ready_modules,
+        payload.low_correlation_modules,
+        payload.diversifier_modules,
+        payload.modules,
+        payload.rows,
+        payload.items,
+        data?.portfolio_ready_modules,
+        data?.low_correlation_modules,
+        data?.modules,
+        data?.rows
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function moduleCorrelationWeightCapRows(data) {
+    const payload = moduleCorrelationExtractPayload(data);
+
+    const candidates = [
+        payload.pair_weight_caps,
+        payload.weight_caps,
+        payload.caps,
+        payload.rows,
+        payload.items,
+        data?.pair_weight_caps,
+        data?.weight_caps,
+        data?.rows
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function moduleCorrelationModuleId(item) {
+    return (
+        item.module_id
+        ||
+        item.strategy_module_id
+        ||
+        item.id
+        ||
+        item.name
+        ||
+        "--"
+    );
+}
+
+function moduleCorrelationModuleName(item) {
+    return (
+        item.module_name
+        ||
+        item.display_name
+        ||
+        item.name
+        ||
+        item.strategy_name
+        ||
+        moduleCorrelationModuleId(item)
+    );
+}
+
+function moduleCorrelationLeftName(item) {
+    return (
+        item.left_module_name
+        ||
+        item.module_a_name
+        ||
+        item.module_1_name
+        ||
+        item.left_name
+        ||
+        item.module_a
+        ||
+        item.left_module_id
+        ||
+        "--"
+    );
+}
+
+function moduleCorrelationRightName(item) {
+    return (
+        item.right_module_name
+        ||
+        item.module_b_name
+        ||
+        item.module_2_name
+        ||
+        item.right_name
+        ||
+        item.module_b
+        ||
+        item.right_module_id
+        ||
+        "--"
+    );
+}
+
+function moduleCorrelationEmpiricalValue(item) {
+    return (
+        item.empirical_correlation
+        ??
+        item.return_correlation
+        ??
+        item.correlation
+        ??
+        item.pearson_correlation
+        ??
+        null
+    );
+}
+
+function moduleCorrelationStructuralValue(item) {
+    return (
+        item.structural_similarity
+        ??
+        item.structure_similarity
+        ??
+        item.overlap_score
+        ??
+        item.similarity_score
+        ??
+        null
+    );
+}
+
+function moduleCorrelationReasonText(item) {
+    const reasons = moduleCorrelationArray(item.reasons);
+
+    if (reasons.length) {
+        return reasons.join("；");
+    }
+
+    return (
+        item.reason
+        ||
+        item.message
+        ||
+        item.note
+        ||
+        item.description
+        ||
+        "--"
+    );
+}
+
+function moduleCorrelationRenderEmpty(message) {
+    setText(
+        "moduleCorrelationMessage",
+        `状态：${message || "等待策略模块相关性结果"}`
+    );
+
+    setText(
+        "moduleCorrelationGeneratedAt",
+        "最近生成时间：--"
+    );
+
+    [
+        "moduleCorrelationModuleCount",
+        "moduleCorrelationPortfolioReadyCount",
+        "moduleCorrelationPairCount",
+        "moduleCorrelationEmpiricalPairCount",
+        "moduleCorrelationStructuralOnlyCount",
+        "moduleCorrelationHighRiskCount",
+        "moduleCorrelationDiversifierCount",
+        "moduleCorrelationForwardObservationCount"
+    ].forEach(id => {
+        setText(id, 0);
+    });
+
+    const summaryBox = document.getElementById("moduleCorrelationSummaryBox");
+
+    if (summaryBox) {
+        summaryBox.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "等待策略模块相关性结果。")}
+            </div>
+        `;
+    }
+
+    const portfolioTable = document.getElementById("moduleCorrelationPortfolioReadyTable");
+
+    if (portfolioTable) {
+        portfolioTable.innerHTML = `
+            <tr>
+                <td colspan="9">
+                    ${esc(message || "暂无可进入组合的低相关模块。")}
+                </td>
+            </tr>
+        `;
+    }
+
+    const pairTable = document.getElementById("moduleCorrelationPairTable");
+
+    if (pairTable) {
+        pairTable.innerHTML = `
+            <tr>
+                <td colspan="10">
+                    ${esc(message || "暂无模块相关性配对。")}
+                </td>
+            </tr>
+        `;
+    }
+
+    const capTable = document.getElementById("moduleCorrelationWeightCapTable");
+
+    if (capTable) {
+        capTable.innerHTML = `
+            <tr>
+                <td colspan="6">
+                    ${esc(message || "暂无高重叠权重上限。")}
+                </td>
+            </tr>
+        `;
+    }
+
+    const recommendationBox = document.getElementById("moduleCorrelationRecommendationBox");
+
+    if (recommendationBox) {
+        recommendationBox.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "等待相关性建议。")}
+            </div>
+        `;
+    }
+}
+
+function moduleCorrelationRenderSummary(latestData, statusData, pairRows, portfolioRows, weightCapRows) {
+    const payload = moduleCorrelationExtractPayload(latestData);
+    const statusPayload = moduleCorrelationExtractPayload(statusData);
+    const summary = moduleCorrelationObject(payload.summary);
+    const statusSummary = moduleCorrelationObject(statusPayload.summary);
+
+    const moduleCount = (
+        summary.module_count
+        ??
+        statusSummary.module_count
+        ??
+        payload.module_count
+        ??
+        0
+    );
+
+    const portfolioReadyCount = (
+        summary.portfolio_ready_module_count
+        ??
+        summary.portfolio_ready_count
+        ??
+        portfolioRows.length
+    );
+
+    const pairCount = (
+        summary.pair_count
+        ??
+        pairRows.length
+    );
+
+    const empiricalPairCount = (
+        summary.empirical_pair_count
+        ??
+        summary.empirical_correlation_pair_count
+        ??
+        pairRows.filter(item => moduleCorrelationEmpiricalValue(item) !== null).length
+    );
+
+    const structuralOnlyCount = (
+        summary.structural_only_pair_count
+        ??
+        summary.structural_only_count
+        ??
+        pairRows.filter(item => moduleCorrelationEmpiricalValue(item) === null).length
+    );
+
+    const highRiskCount = (
+        summary.high_overlap_pair_count
+        ??
+        summary.high_risk_pair_count
+        ??
+        weightCapRows.length
+    );
+
+    const diversifierCount = (
+        summary.diversifier_count
+        ??
+        summary.low_correlation_candidate_count
+        ??
+        portfolioRows.length
+    );
+
+    const forwardObservationCount = (
+        summary.forward_observation_count
+        ??
+        summary.observation_count
+        ??
+        statusSummary.forward_observation_count
+        ??
+        0
+    );
+
+    setText(
+        "moduleCorrelationMessage",
+        `状态：${payload.message || latestData.message || "策略模块相关性读取成功"}`
+        + ` ｜ 模块 ${moduleCount}`
+        + ` ｜ 配对 ${pairCount}`
+        + ` ｜ 经验相关 ${empiricalPairCount}`
+        + ` ｜ 结构兜底 ${structuralOnlyCount}`
+    );
+
+    setText(
+        "moduleCorrelationGeneratedAt",
+        `最近生成时间：${friendlyTime(payload.generated_at || latestData.generated_at, "--")}`
+    );
+
+    setText(
+        "moduleCorrelationModuleCount",
+        moduleCount
+    );
+
+    setText(
+        "moduleCorrelationPortfolioReadyCount",
+        portfolioReadyCount
+    );
+
+    setText(
+        "moduleCorrelationPairCount",
+        pairCount
+    );
+
+    setText(
+        "moduleCorrelationEmpiricalPairCount",
+        empiricalPairCount
+    );
+
+    setText(
+        "moduleCorrelationStructuralOnlyCount",
+        structuralOnlyCount
+    );
+
+    setText(
+        "moduleCorrelationHighRiskCount",
+        highRiskCount
+    );
+
+    setText(
+        "moduleCorrelationDiversifierCount",
+        diversifierCount
+    );
+
+    setText(
+        "moduleCorrelationForwardObservationCount",
+        forwardObservationCount
+    );
+
+    const summaryBox = document.getElementById("moduleCorrelationSummaryBox");
+
+    if (summaryBox) {
+        const statusCounts = moduleCorrelationObject(summary.status_counts);
+        const riskCounts = moduleCorrelationObject(summary.risk_level_counts);
+
+        summaryBox.innerHTML = `
+            <div class="summary-item">
+                <strong>相关性口径</strong>：
+                有共同收益样本时使用 empirical_correlation；样本不足时只展示结构相似度，不伪造收益相关性。
+            </div>
+
+            <div class="summary-item">
+                <strong>当前样本</strong>：
+                模块 ${esc(moduleCount)} 个
+                ｜ 配对 ${esc(pairCount)} 组
+                ｜ 经验相关 ${esc(empiricalPairCount)} 组
+                ｜ 结构兜底 ${esc(structuralOnlyCount)} 组
+                ｜ Forward 观察 ${esc(forwardObservationCount)} 条
+            </div>
+
+            <div class="summary-item">
+                <strong>配对状态</strong>：
+                ${
+                    Object.keys(statusCounts).length
+                        ? Object.entries(statusCounts).map(([key, value]) => `${moduleCorrelationStatusText(key)} ${value}`).join(" ｜ ")
+                        : "暂无状态统计"
+                }
+            </div>
+
+            <div class="summary-item">
+                <strong>风险分布</strong>：
+                ${
+                    Object.keys(riskCounts).length
+                        ? Object.entries(riskCounts).map(([key, value]) => `${moduleCorrelationRiskText(key)} ${value}`).join(" ｜ ")
+                        : "暂无风险统计"
+                }
+            </div>
+        `;
+    }
+}
+
+function moduleCorrelationRenderPortfolioReadyTable(rows) {
+    const table = document.getElementById("moduleCorrelationPortfolioReadyTable");
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="9">
+                    当前暂无可进入组合的低相关模块。可能是 forward test 样本不足、模块质量未达标，或相关性约束尚未通过。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 80).forEach(item => {
+        const moduleId = moduleCorrelationModuleId(item);
+        const moduleFamily = (
+            item.module_family
+            ||
+            item.family
+            ||
+            item.category
+            ||
+            "--"
+        );
+
+        const portfolioReady = (
+            item.portfolio_ready
+            ??
+            item.can_enter_portfolio
+            ??
+            item.eligible_for_portfolio
+            ??
+            true
+        );
+
+        const needsBacktest = (
+            item.needs_backtest
+            ??
+            item.requires_backtest
+            ??
+            false
+        );
+
+        const needsForwardTest = (
+            item.needs_forward_test
+            ??
+            item.requires_forward_test
+            ??
+            false
+        );
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(moduleId)}</strong>
+                </td>
+
+                <td>
+                    ${esc(moduleCorrelationModuleName(item))}
+                </td>
+
+                <td>
+                    <span class="badge ${moduleCorrelationBadgeClass(moduleFamily)}">
+                        ${esc(moduleFamily)}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${moduleCorrelationBoolBadgeClass(portfolioReady)}">
+                        ${esc(moduleCorrelationBoolText(portfolioReady))}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(moduleCorrelationNumberText(item.quality_score ?? item.module_score ?? item.score, 2))}
+                </td>
+
+                <td>
+                    ${esc(moduleCorrelationPctText(item.suggested_weight_cap ?? item.max_weight_pct ?? item.max_weight ?? "--"))}
+                </td>
+
+                <td>
+                    <span class="badge ${needsBacktest ? "amber" : "green"}">
+                        ${esc(needsBacktest ? "需要" : "不需要")}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${needsForwardTest ? "amber" : "green"}">
+                        ${esc(needsForwardTest ? "需要" : "不需要")}
+                    </span>
+                </td>
+
+                <td class="expr">
+                    ${esc(item.correlation_note || item.reason || item.portfolio_role || "--")}
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function moduleCorrelationRenderPairTable(rows) {
+    const table = document.getElementById("moduleCorrelationPairTable");
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="10">
+                    当前暂无策略模块两两相关性配对。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 160).forEach(item => {
+        const empirical = moduleCorrelationEmpiricalValue(item);
+        const structural = moduleCorrelationStructuralValue(item);
+
+        const sampleCount = (
+            item.common_sample_count
+            ??
+            item.shared_sample_count
+            ??
+            item.sample_count
+            ??
+            item.overlap_observation_count
+            ??
+            "--"
+        );
+
+        const alphaOverlap = (
+            item.alpha_overlap_count
+            ??
+            item.shared_alpha_count
+            ??
+            item.common_alpha_count
+            ??
+            "--"
+        );
+
+        const symbolOverlap = (
+            item.symbol_overlap_count
+            ??
+            item.shared_symbol_count
+            ??
+            item.common_symbol_count
+            ??
+            "--"
+        );
+
+        const status = (
+            item.status
+            ||
+            item.pair_status
+            ||
+            (
+                empirical === null
+                    ? "structural_only"
+                    : "empirical"
+            )
+        );
+
+        const portfolioUse = (
+            item.portfolio_use
+            ||
+            item.portfolio_action
+            ||
+            item.suggested_action
+            ||
+            "--"
+        );
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(moduleCorrelationLeftName(item))}</strong>
+                    <div class="muted-text">
+                        ${esc(item.left_module_id || item.module_a_id || item.module_a || "--")}
+                    </div>
+                </td>
+
+                <td>
+                    <strong>${esc(moduleCorrelationRightName(item))}</strong>
+                    <div class="muted-text">
+                        ${esc(item.right_module_id || item.module_b_id || item.module_b || "--")}
+                    </div>
+                </td>
+
+                <td>
+                    <strong>
+                        ${esc(empirical === null ? "--" : moduleCorrelationNumberText(empirical, 4))}
+                    </strong>
+                </td>
+
+                <td>
+                    ${esc(sampleCount)}
+                </td>
+
+                <td>
+                    ${esc(structural === null ? "--" : moduleCorrelationNumberText(structural, 4))}
+                </td>
+
+                <td>
+                    ${esc(alphaOverlap)}
+                </td>
+
+                <td>
+                    ${esc(symbolOverlap)}
+                </td>
+
+                <td>
+                    <span class="badge ${moduleCorrelationBadgeClass(status)}">
+                        ${esc(moduleCorrelationStatusText(status))}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(portfolioUse)}
+                </td>
+
+                <td class="expr">
+                    ${esc(moduleCorrelationReasonText(item))}
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function moduleCorrelationRenderWeightCapTable(rows) {
+    const table = document.getElementById("moduleCorrelationWeightCapTable");
+
+    if (!table) {
+        return;
+    }
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="6">
+                    当前暂无高重叠权重上限。若样本不足，系统不会默认把模块当作低相关。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 100).forEach(item => {
+        const riskLevel = (
+            item.risk_level
+            ||
+            item.overlap_risk_level
+            ||
+            item.weight_cap_level
+            ||
+            "--"
+        );
+
+        const status = (
+            item.status
+            ||
+            item.pair_status
+            ||
+            "--"
+        );
+
+        const combinedCap = (
+            item.combined_weight_cap
+            ??
+            item.combined_weight_cap_pct
+            ??
+            item.max_combined_weight_pct
+            ??
+            item.weight_cap
+            ??
+            "--"
+        );
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(moduleCorrelationLeftName(item))}</strong>
+                </td>
+
+                <td>
+                    <strong>${esc(moduleCorrelationRightName(item))}</strong>
+                </td>
+
+                <td>
+                    <span class="badge ${moduleCorrelationBadgeClass(riskLevel)}">
+                        ${esc(moduleCorrelationRiskText(riskLevel))}
+                    </span>
+                </td>
+
+                <td>
+                    <span class="badge ${moduleCorrelationBadgeClass(status)}">
+                        ${esc(moduleCorrelationStatusText(status))}
+                    </span>
+                </td>
+
+                <td>
+                    <strong>${esc(moduleCorrelationPctText(combinedCap))}</strong>
+                </td>
+
+                <td class="expr">
+                    ${esc(moduleCorrelationReasonText(item))}
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function moduleCorrelationRenderRecommendationBox(latestData, pairRows, portfolioRows, weightCapRows) {
+    const target = document.getElementById("moduleCorrelationRecommendationBox");
+
+    if (!target) {
+        return;
+    }
+
+    const payload = moduleCorrelationExtractPayload(latestData);
+    const recommendations = moduleCorrelationArray(
+        payload.recommendations
+        ||
+        payload.portfolio_recommendations
+        ||
+        payload.next_actions
+    );
+
+    const dataGaps = moduleCorrelationArray(
+        payload.data_gaps
+        ||
+        payload.missing_data_notes
+        ||
+        payload.gaps
+    );
+
+    target.innerHTML = "";
+
+    if (recommendations.length) {
+        recommendations.slice(0, 10).forEach(item => {
+            target.innerHTML += `
+                <div class="summary-item">
+                    ${esc(typeof item === "string" ? item : (item.message || item.reason || JSON.stringify(item)))}
+                </div>
+            `;
+        });
+    } else {
+        target.innerHTML += `
+            <div class="summary-item">
+                当前可进入组合的低相关模块 ${esc(portfolioRows.length)} 个，高重叠权重上限 ${esc(weightCapRows.length)} 条，模块配对 ${esc(pairRows.length)} 组。
+            </div>
+        `;
+    }
+
+    if (dataGaps.length) {
+        target.innerHTML += `
+            <div class="summary-item">
+                <strong>数据缺口</strong>：
+                ${dataGaps.map(item => esc(typeof item === "string" ? item : (item.message || item.reason || JSON.stringify(item)))).join("；")}
+            </div>
+        `;
+    } else {
+        target.innerHTML += `
+            <div class="summary-item">
+                <strong>下一步</strong>：
+                等 forward test / backtest 样本继续积累后，把 empirical_correlation 权重提高；当前样本不足的模块只按结构重叠约束，不当作真实低相关。
+            </div>
+        `;
+    }
+}
+
+async function loadModuleCorrelation() {
+    const [
+        statusData,
+        latestData,
+        pairData,
+        portfolioReadyData,
+        weightCapData
+    ] = await Promise.all([
+        fetchJsonSingleFlight(
+            "/api/module-correlation/status",
+            {
+                timeoutMs: 90000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/module-correlation/latest",
+            {
+                timeoutMs: 90000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/module-correlation/pairs",
+            {
+                timeoutMs: 90000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/module-correlation/portfolio-ready",
+            {
+                timeoutMs: 90000
+            }
+        ),
+
+        fetchJsonSingleFlight(
+            "/api/module-correlation/weight-caps",
+            {
+                timeoutMs: 90000
+            }
+        )
+    ]);
+
+    if (
+        latestData.ok === false
+        &&
+        String(latestData.message || latestData.detail || "").includes("Not Found")
+    ) {
+        moduleCorrelationRenderEmpty(
+            "模块相关性 API 尚未接入 main.py：缺少 /api/module-correlation/latest。"
+        );
+
+        return;
+    }
+
+    const latestPayload = moduleCorrelationExtractPayload(latestData);
+
+    if (
+        !latestPayload
+        ||
+        latestPayload.ok === false
+        ||
+        Object.keys(latestPayload).length === 0
+    ) {
+        moduleCorrelationRenderEmpty(
+            latestPayload?.message
+            ||
+            latestData?.message
+            ||
+            "读取策略模块相关性失败。"
+        );
+
+        return;
+    }
+
+    const pairRows = moduleCorrelationPairRows(pairData).length
+        ? moduleCorrelationPairRows(pairData)
+        : moduleCorrelationPairRows(latestData);
+
+    const portfolioRows = moduleCorrelationPortfolioReadyRows(portfolioReadyData).length
+        ? moduleCorrelationPortfolioReadyRows(portfolioReadyData)
+        : moduleCorrelationPortfolioReadyRows(latestData);
+
+    const weightCapRows = moduleCorrelationWeightCapRows(weightCapData).length
+        ? moduleCorrelationWeightCapRows(weightCapData)
+        : moduleCorrelationWeightCapRows(latestData);
+
+    moduleCorrelationRenderSummary(
+        latestData,
+        statusData,
+        pairRows,
+        portfolioRows,
+        weightCapRows
+    );
+
+    moduleCorrelationRenderPortfolioReadyTable(portfolioRows);
+    moduleCorrelationRenderPairTable(pairRows);
+    moduleCorrelationRenderWeightCapTable(weightCapRows);
+    moduleCorrelationRenderRecommendationBox(
+        latestData,
+        pairRows,
+        portfolioRows,
+        weightCapRows
+    );
+}
+
+async function refreshModuleCorrelation() {
+    await runAdminAction("/api/module-correlation/refresh", async () => {
+        const data = await fetchAdminJson(
+            "/api/module-correlation/refresh",
+            {
+                method: "POST",
+                timeoutMs: 180000
+            }
+        );
+
+        alert(data.message || "策略模块相关性刷新请求已完成");
+
+        await loadModuleCorrelation();
+
+        return data;
+    });
+}
+
+function bindModuleCorrelationButtons() {
+    const readButton = document.getElementById("moduleCorrelationReadButton");
+
+    if (
+        readButton
+        &&
+        readButton.dataset.moduleCorrelationBound !== "true"
+    ) {
+        readButton.addEventListener("click", () => {
+            loadModuleCorrelation().catch(error => {
+                console.error("模块相关性读取异常：", error);
+            });
+        });
+
+        readButton.dataset.moduleCorrelationBound = "true";
+    }
+
+    const refreshButton = document.getElementById("moduleCorrelationRefreshButton");
+
+    if (
+        refreshButton
+        &&
+        refreshButton.dataset.moduleCorrelationBound !== "true"
+    ) {
+        refreshButton.addEventListener("click", () => {
+            refreshModuleCorrelation().catch(error => {
+                console.error("模块相关性刷新异常：", error);
+            });
+        });
+
+        refreshButton.dataset.moduleCorrelationBound = "true";
+    }
+}
+
+const showViewBeforeModuleCorrelation = showView;
+
+showView = function(name, element) {
+    showViewBeforeModuleCorrelation(name, element);
+
+    if (name === "module-correlation") {
+        bindModuleCorrelationButtons();
+
+        loadModuleCorrelation().catch(error => {
+            console.error("模块相关性加载异常：", error);
+        });
+    }
+};
+
+window.addEventListener("DOMContentLoaded", () => {
+    bindModuleCorrelationButtons();
+
+    loadModuleCorrelation().catch(error => {
+        console.error("模块相关性初始化异常：", error);
+    });
+
+    scheduleSafeInterval(loadModuleCorrelation, 180000);
+});
+/* === YAOHENG_MODULE_CORRELATION_UI_END === */
