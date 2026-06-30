@@ -34,6 +34,7 @@ import alpha_idea_library
 import alpha_forward_tracker
 import alpha_selection_engine
 import strategy_module_registry
+import module_correlation
 import decision_engine
 import event_scoring_engine
 import market_data
@@ -4711,6 +4712,33 @@ def system_status():
         },
 
 
+        "module_correlation": {
+            "enabled":
+                True,
+
+            "module_version":
+                getattr(
+                    module_correlation,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "research_mode":
+                getattr(
+                    module_correlation,
+                    "RESEARCH_MODE",
+                    "simulation_only"
+                ),
+
+            "status":
+                module_correlation
+                .get_module_correlation_status(),
+
+            "message":
+                "策略模块相关性评估已接入；完整数据请调用 /api/module-correlation/latest、/api/module-correlation/refresh、/api/module-correlation/pairs、/api/module-correlation/portfolio-ready 或 /api/module-correlation/weight-caps"
+        },
+
+
         "internal_alpha_backtest": {
             "enabled":
                 True,
@@ -6833,6 +6861,341 @@ def strategy_module_detail(
 
 # === YAOHENG_STRATEGY_MODULE_REGISTRY_API_END ===
 
+
+
+
+
+# ============================================================
+# API：策略模块相关性评估
+#
+# 当前阶段：
+# - 只用于研究模拟。
+# - latest / status / pairs / portfolio-ready / weight-caps 为只读接口。
+# - refresh 会重新生成并写入 data/module_correlation，因此需要 ADMIN_TOKEN。
+# - 该模块为 portfolio_allocator.py 提供“低相关 + 高质量”的组合输入。
+# ============================================================
+
+@app.get(
+    "/api/module-correlation/status"
+)
+def module_correlation_status():
+    try:
+        return JSONResponse({
+            "ok":
+                True,
+
+            "status":
+                module_correlation
+                .get_module_correlation_status()
+        })
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "message":
+                "读取策略模块相关性状态失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "status":
+                {}
+        })
+
+
+@app.get(
+    "/api/module-correlation/latest"
+)
+def module_correlation_latest():
+    try:
+        return JSONResponse(
+            module_correlation
+            .get_module_correlation_latest(
+                auto_build=
+                    True
+            )
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "module":
+                "module_correlation",
+
+            "module_version":
+                getattr(
+                    module_correlation,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "读取策略模块相关性快照失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "summary":
+                {},
+
+            "modules":
+                [],
+
+            "pair_correlations":
+                [],
+
+            "portfolio_ready_modules":
+                [],
+
+            "pair_weight_caps":
+                [],
+
+            "recommendations":
+                []
+        })
+
+
+@app.get(
+    "/api/module-correlation/pairs"
+)
+def module_correlation_pairs(
+    limit: int = 80
+):
+    clean_limit = max(
+        1,
+
+        min(
+            safe_int(
+                limit,
+                80
+            ),
+
+            300
+        )
+    )
+
+    try:
+        return JSONResponse(
+            module_correlation
+            .get_module_correlation_pairs(
+                limit=
+                    clean_limit
+            )
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "module":
+                "module_correlation",
+
+            "module_version":
+                getattr(
+                    module_correlation,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "读取策略模块两两相关性失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "summary":
+                {},
+
+            "pair_count":
+                0,
+
+            "rows":
+                []
+        })
+
+
+@app.get(
+    "/api/module-correlation/portfolio-ready"
+)
+def module_correlation_portfolio_ready(
+    limit: int = 80
+):
+    clean_limit = max(
+        1,
+
+        min(
+            safe_int(
+                limit,
+                80
+            ),
+
+            300
+        )
+    )
+
+    try:
+        return JSONResponse(
+            module_correlation
+            .get_portfolio_ready_modules(
+                limit=
+                    clean_limit
+            )
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "module":
+                "module_correlation",
+
+            "module_version":
+                getattr(
+                    module_correlation,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "读取低相关组合候选模块失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "summary":
+                {},
+
+            "row_count":
+                0,
+
+            "rows":
+                []
+        })
+
+
+@app.get(
+    "/api/module-correlation/weight-caps"
+)
+def module_correlation_weight_caps(
+    limit: int = 80
+):
+    clean_limit = max(
+        1,
+
+        min(
+            safe_int(
+                limit,
+                80
+            ),
+
+            300
+        )
+    )
+
+    try:
+        return JSONResponse(
+            module_correlation
+            .get_pair_weight_caps(
+                limit=
+                    clean_limit
+            )
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "module":
+                "module_correlation",
+
+            "module_version":
+                getattr(
+                    module_correlation,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "读取策略模块合计权重上限失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "summary":
+                {},
+
+            "row_count":
+                0,
+
+            "rows":
+                []
+        })
+
+
+@app.post(
+    "/api/module-correlation/refresh"
+)
+def module_correlation_refresh(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    try:
+        return JSONResponse(
+            module_correlation
+            .build_module_correlation_snapshot(
+                write_file=
+                    True
+            )
+        )
+
+    except Exception as exc:
+        return JSONResponse({
+            "ok":
+                False,
+
+            "module":
+                "module_correlation",
+
+            "module_version":
+                getattr(
+                    module_correlation,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "刷新策略模块相关性快照失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        })
 
 
 # ============================================================
