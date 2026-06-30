@@ -163,6 +163,14 @@
                     策略模块
                 </div>
 
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('module-correlation', this)"
+                >
+                    模块相关性
+                </div>
+
                 <div
                     class="menu-item nav-subitem"
                     onclick="showView('alpha-selection', this)"
@@ -3015,6 +3023,61 @@
         </div>
 
 
+            <section class="panel">
+
+                <h2>
+                    全部模块相关性状态
+                </h2>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>模块 ID</th>
+                                <th>模块名称</th>
+                                <th>类别</th>
+                                <th>状态</th>
+                                <th>收益来源</th>
+                                <th>主题暴露</th>
+                                <th>风险标签</th>
+                                <th>组合用途</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="moduleCorrelationModuleTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    相关性详情
+                </h2>
+
+                <div
+                    class="summary-box"
+                    id="moduleCorrelationDetailBox"
+                >
+
+                    <div class="summary-item">
+                        点击模块或刷新后，这里展示模块相关性解释、降权原因和组合衔接方式。
+                    </div>
+
+                </div>
+
+            </section>
+
+
 
         <!-- ============================================== -->
         <!-- Alpha 筛选台 -->
@@ -3507,6 +3570,317 @@
 
         </div>
 
+
+
+
+        <!-- ============================================== -->
+        <!-- 策略模块相关性 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-module-correlation"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <div class="decision-header">
+
+                    <div>
+
+                        <h2>
+                            策略模块相关性
+                        </h2>
+
+                        <p id="moduleCorrelationMessage">
+                            状态：等待加载
+                        </p>
+
+                        <p
+                            id="moduleCorrelationGeneratedAt"
+                            class="research-note"
+                        >
+                            最近生成时间：--
+                        </p>
+
+                    </div>
+
+                    <div>
+
+                        <button
+                            id="moduleCorrelationReadButton"
+                            class="gray"
+                            type="button"
+                        >
+                            读取最新相关性
+                        </button>
+
+                        <button
+                            id="moduleCorrelationRefreshButton"
+                            class="purple"
+                            type="button"
+                        >
+                            刷新相关性
+                        </button>
+
+                    </div>
+
+                </div>
+
+                <p class="research-note">
+                    这里用于评估不同策略模块之间是否高度重叠。系统优先使用 forward test / backtest 收益序列计算经验相关性；当样本不足时，只展示结构重叠、共同 Alpha、共同股票、共同数据源和关键词相似度，不伪造收益相关性。当前仅用于研究模拟，不执行真实交易。
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>策略模块数</p>
+                    <h2 id="moduleCorrelationModuleCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>可进组合模块</p>
+                    <h2 id="moduleCorrelationPortfolioReadyCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>模块配对数</p>
+                    <h2 id="moduleCorrelationPairCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>经验相关性配对</p>
+                    <h2 id="moduleCorrelationEmpiricalPairCount">0</h2>
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>结构相关性配对</p>
+                    <h2 id="moduleCorrelationStructuralOnlyCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>高重叠风险</p>
+                    <h2 id="moduleCorrelationHighRiskCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>低相关候选</p>
+                    <h2 id="moduleCorrelationDiversifierCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>Forward 观察数</p>
+                    <h2 id="moduleCorrelationForwardObservationCount">0</h2>
+                </div>
+
+            </section>
+
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>高相关组合</p>
+                    <h2 id="moduleCorrelationHighPairCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>平均相关性</p>
+                    <h2 id="moduleCorrelationAverageCorrelation">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>分散化评分</p>
+                    <h2 id="moduleCorrelationDiversificationScore">--</h2>
+                </div>
+
+                <div class="card">
+                    <p>权重约束数</p>
+                    <h2 id="moduleCorrelationWeightCapCount">0</h2>
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>研究模式</p>
+                    <h2
+                        id="moduleCorrelationResearchMode"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+                </div>
+
+            </section>
+
+<section class="panel">
+
+                <h2>
+                    相关性结论
+                </h2>
+
+                <div
+                    class="summary-box"
+                    id="moduleCorrelationSummaryBox"
+                >
+
+                    <div class="summary-item">
+                        等待策略模块相关性结果。
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    可进入组合的低相关模块
+                </h2>
+
+                <p class="research-note">
+                    这里展示给 portfolio_allocator.py 使用的候选模块。它综合模块质量、组合可用性、结构重叠和相关性约束；不是最终仓位，只是组合配置层的输入候选。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>模块 ID</th>
+                                <th>模块名称</th>
+                                <th>模块族</th>
+                                <th>是否可进组合</th>
+                                <th>质量分</th>
+                                <th>建议权重上限</th>
+                                <th>需回测</th>
+                                <th>需 Forward Test</th>
+                                <th>相关性说明</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="moduleCorrelationPortfolioReadyTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    策略模块两两相关性
+                </h2>
+
+                <p class="research-note">
+                    若 empirical_correlation 为空，说明当前共同收益样本不足，系统只展示结构相似度。结构相似度高不等于真实收益相关，但表示组合里不应默认当作低相关。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>左侧模块</th>
+                                <th>右侧模块</th>
+                                <th>经验相关性</th>
+                                <th>共同样本</th>
+                                <th>结构相似度</th>
+                                <th>Alpha 重叠</th>
+                                <th>股票重叠</th>
+                                <th>状态</th>
+                                <th>组合用途</th>
+                                <th>说明</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="moduleCorrelationPairTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    高重叠权重上限</h2>
+
+                <p class="research-note">
+                    当两个策略模块高度同向或结构重叠较高时，组合层需要限制它们的合计权重，避免看似分散、实际集中。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>左侧模块</th>
+                                <th>右侧模块</th>
+                                <th>风险等级</th>
+                                <th>配对状态</th>
+                                <th>合计权重上限</th>
+                                <th>原因</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="moduleCorrelationWeightCapTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    组合建议与数据缺口
+                </h2>
+
+                <div
+                    class="summary-box"
+                    id="moduleCorrelationRecommendationBox"
+                >
+
+                    <div class="summary-item">
+                        等待相关性建议。
+                    </div>
+
+                </div>
+
+            </section>
+
+        </div>
 
 
         <!-- ============================================== -->
@@ -4675,7 +5049,7 @@
 </div>
 
 
-<script src="/static/dashboard.js?v=20260629-strategy-modules"></script>
+<script src="/static/dashboard.js?v=20260629-module-correlation"></script>
 
 </body>
 
