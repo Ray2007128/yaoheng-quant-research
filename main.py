@@ -35,6 +35,7 @@ import alpha_forward_tracker
 import alpha_selection_engine
 import strategy_module_registry
 import module_correlation
+import decision_fusion_engine
 import decision_engine
 import event_scoring_engine
 import market_data
@@ -4758,6 +4759,32 @@ def system_status():
         },
 
 
+        "decision_fusion_engine": {
+            "enabled":
+                True,
+
+            "module_version":
+                getattr(
+                    decision_fusion_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "research_mode":
+                getattr(
+                    decision_fusion_engine,
+                    "RESEARCH_MODE",
+                    "simulation_only"
+                ),
+
+            "status":
+                get_decision_fusion_public_status(),
+
+            "message":
+                "融合决策层已接入；完整数据请调用 /api/decision-fusion/latest、/api/decision-fusion/status 或 /api/decision-fusion/refresh"
+        },
+
+
         "decision_engine": {
             "enabled":
                 True,
@@ -7343,6 +7370,396 @@ def internal_alpha_backtest_refresh(
         })
 
 
+
+# ============================================================
+# Decision Fusion 公开状态
+#
+# 只读取融合决策快照状态，不执行真实交易。
+# ============================================================
+
+def get_decision_fusion_public_status():
+    latest_file = getattr(
+        decision_fusion_engine,
+        "LATEST_FUSION_FILE",
+        None
+    )
+
+    if latest_file is None:
+        latest_file = getattr(
+            decision_fusion_engine,
+            "LATEST_DECISION_FUSION_FILE",
+            None
+        )
+
+    if latest_file is None:
+        latest_file = getattr(
+            decision_fusion_engine,
+            "LATEST_FILE",
+            None
+        )
+
+    file_exists = (
+        latest_file is not None
+        and
+        latest_file.exists()
+    )
+
+    latest_generated_at = "--"
+    latest_ok = False
+    latest_message = "尚未生成融合决策快照"
+    candidate_count = 0
+    high_confidence_count = 0
+    blocked_by_data_count = 0
+    suggested_weight_total_pct = 0.0
+
+    if file_exists:
+        try:
+            payload = json.loads(
+                latest_file.read_text(
+                    encoding=
+                        "utf-8"
+                )
+            )
+
+            summary = payload.get(
+                "summary",
+                {}
+            )
+
+            latest_generated_at = payload.get(
+                "generated_at",
+                "--"
+            )
+
+            latest_ok = bool(
+                payload.get(
+                    "ok"
+                )
+            )
+
+            latest_message = payload.get(
+                "message",
+                "已有最近一次融合决策快照"
+            )
+
+            candidate_count = summary.get(
+                "candidate_count",
+                0
+            )
+
+            high_confidence_count = summary.get(
+                "high_confidence_count",
+                0
+            )
+
+            blocked_by_data_count = summary.get(
+                "blocked_by_data_count",
+                0
+            )
+
+            suggested_weight_total_pct = summary.get(
+                "suggested_weight_total_pct",
+                0.0
+            )
+
+        except Exception as exc:
+            latest_message = (
+                "最近一次融合决策快照读取失败："
+                +
+                repr(
+                    exc
+                )
+            )
+
+    return {
+        "module_version":
+            getattr(
+                decision_fusion_engine,
+                "MODULE_VERSION",
+                "--"
+            ),
+
+        "research_mode":
+            getattr(
+                decision_fusion_engine,
+                "RESEARCH_MODE",
+                "simulation_only"
+            ),
+
+        "latest_file_exists":
+            file_exists,
+
+        "latest_file_path":
+            str(
+                latest_file
+            )
+            if latest_file is not None
+            else "--",
+
+        "latest_ok":
+            latest_ok,
+
+        "latest_generated_at":
+            latest_generated_at,
+
+        "latest_message":
+            latest_message,
+
+        "candidate_count":
+            candidate_count,
+
+        "high_confidence_count":
+            high_confidence_count,
+
+        "blocked_by_data_count":
+            blocked_by_data_count,
+
+        "suggested_weight_total_pct":
+            suggested_weight_total_pct
+    }
+
+
+def load_latest_decision_fusion():
+    try:
+        if hasattr(
+            decision_fusion_engine,
+            "get_decision_fusion_latest"
+        ):
+            return (
+                decision_fusion_engine
+                .get_decision_fusion_latest()
+            )
+
+        latest_file = getattr(
+            decision_fusion_engine,
+            "LATEST_FUSION_FILE",
+            None
+        )
+
+        if latest_file is None:
+            latest_file = getattr(
+                decision_fusion_engine,
+                "LATEST_DECISION_FUSION_FILE",
+                None
+            )
+
+        if latest_file is None:
+            latest_file = getattr(
+                decision_fusion_engine,
+                "LATEST_FILE",
+                None
+            )
+
+        if (
+            latest_file is not None
+            and
+            latest_file.exists()
+        ):
+            payload = json.loads(
+                latest_file.read_text(
+                    encoding=
+                        "utf-8"
+                )
+            )
+
+            return {
+                "ok":
+                    True,
+
+                "module":
+                    "decision_fusion_engine",
+
+                "module_version":
+                    getattr(
+                        decision_fusion_engine,
+                        "MODULE_VERSION",
+                        "--"
+                    ),
+
+                "message":
+                    "最近一次融合决策快照读取成功",
+
+                "from_cache":
+                    True,
+
+                "decision_fusion":
+                    payload,
+
+                "summary":
+                    payload.get(
+                        "summary",
+                        {}
+                    ),
+
+                "status":
+                    get_decision_fusion_public_status()
+            }
+
+        return {
+            "ok":
+                False,
+
+            "module":
+                "decision_fusion_engine",
+
+            "module_version":
+                getattr(
+                    decision_fusion_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "尚未生成融合决策快照",
+
+            "from_cache":
+                False,
+
+            "decision_fusion":
+                None,
+
+            "summary":
+                {},
+
+            "status":
+                get_decision_fusion_public_status()
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "module":
+                "decision_fusion_engine",
+
+            "module_version":
+                getattr(
+                    decision_fusion_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "读取融合决策快照失败",
+
+            "detail":
+                repr(
+                    exc
+                ),
+
+            "decision_fusion":
+                None,
+
+            "summary":
+                {},
+
+            "status":
+                get_decision_fusion_public_status()
+        }
+
+
+def refresh_decision_fusion_snapshot():
+    try:
+        if hasattr(
+            decision_fusion_engine,
+            "build_decision_fusion_snapshot"
+        ):
+            try:
+                return (
+                    decision_fusion_engine
+                    .build_decision_fusion_snapshot(
+                        write_file=
+                            True
+                    )
+                )
+
+            except TypeError:
+                return (
+                    decision_fusion_engine
+                    .build_decision_fusion_snapshot()
+                )
+
+        if hasattr(
+            decision_fusion_engine,
+            "run_decision_fusion"
+        ):
+            return (
+                decision_fusion_engine
+                .run_decision_fusion()
+            )
+
+        if hasattr(
+            decision_fusion_engine,
+            "refresh_decision_fusion"
+        ):
+            return (
+                decision_fusion_engine
+                .refresh_decision_fusion()
+            )
+
+        return {
+            "ok":
+                False,
+
+            "module":
+                "decision_fusion_engine",
+
+            "module_version":
+                getattr(
+                    decision_fusion_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "decision_fusion_engine 未暴露可调用的刷新函数",
+
+            "available_functions":
+                [
+                    name
+                    for name in dir(
+                        decision_fusion_engine
+                    )
+                    if (
+                        "fusion" in name
+                        or
+                        "decision" in name
+                        or
+                        "build" in name
+                        or
+                        "refresh" in name
+                        or
+                        "run" in name
+                    )
+                ]
+        }
+
+    except Exception as exc:
+        return {
+            "ok":
+                False,
+
+            "module":
+                "decision_fusion_engine",
+
+            "module_version":
+                getattr(
+                    decision_fusion_engine,
+                    "MODULE_VERSION",
+                    "--"
+                ),
+
+            "message":
+                "刷新融合决策快照失败",
+
+            "detail":
+                repr(
+                    exc
+                )
+        }
+
+
 # ============================================================
 # API：决策中心
 #
@@ -9033,6 +9450,62 @@ def mutation_status():
 #
 # uvicorn main:app --host 0.0.0.0 --port $PORT
 # ============================================================
+
+
+
+# ============================================================
+# API：融合决策层
+#
+# 当前阶段：
+# - 接收 Alpha、策略模块、相关性和组合约束等研究输入。
+# - 用置信度门槛、数据质量门槛和权重上限做稳健融合。
+# - latest/status 为只读接口。
+# - refresh 会重新生成并写入 data/decision_fusion，因此需要 ADMIN_TOKEN。
+# - 只用于研究模拟，不执行真实交易。
+# ============================================================
+
+@app.get(
+    "/api/decision-fusion/status"
+)
+def decision_fusion_status():
+    return JSONResponse({
+        "ok":
+            True,
+
+        "status":
+            get_decision_fusion_public_status()
+    })
+
+
+@app.get(
+    "/api/decision-fusion/latest"
+)
+def decision_fusion_latest():
+    return JSONResponse(
+        load_latest_decision_fusion()
+    )
+
+
+@app.post(
+    "/api/decision-fusion/refresh"
+)
+def decision_fusion_refresh(
+    request: Request
+):
+    denial = (
+        require_admin_token(
+            request
+        )
+    )
+
+    if denial is not None:
+        return denial
+
+    return JSONResponse(
+        refresh_decision_fusion_snapshot()
+    )
+
+
 
 if __name__ == "__main__":
     import uvicorn
