@@ -13478,3 +13478,912 @@ window.addEventListener("DOMContentLoaded", () => {
     scheduleSafeInterval(loadModuleCorrelation, 180000);
 });
 /* === YAOHENG_MODULE_CORRELATION_UI_END === */
+
+/* === YAOHENG_DECISION_FUSION_UI_START === */
+/* ==========================================================
+   融合决策层前端展示层
+
+   目的：
+   1. 读取 /api/decision-fusion/latest。
+   2. 刷新 /api/decision-fusion/refresh。
+   3. 渲染“融合决策层”页面。
+   4. 展示候选融合、策略权重、风险约束和最终动作。
+   5. 不删除、不替换现有 Alpha、策略模块、相关性、决策中心和模拟持仓逻辑。
+   ========================================================== */
+
+function decisionFusionArray(value) {
+    return Array.isArray(value) ? value : [];
+}
+
+function decisionFusionObject(value) {
+    return (
+        value
+        &&
+        typeof value === "object"
+        &&
+        !Array.isArray(value)
+    )
+        ? value
+        : {};
+}
+
+function decisionFusionNumberText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    return number.toFixed(digits);
+}
+
+function decisionFusionPctText(value, digits = 2) {
+    const number = Number(value);
+
+    if (!Number.isFinite(number)) {
+        return "--";
+    }
+
+    if (number >= -1 && number <= 1) {
+        return `${(number * 100).toFixed(digits)}%`;
+    }
+
+    return `${number.toFixed(digits)}%`;
+}
+
+function decisionFusionBoolText(value) {
+    return value === true ? "是" : "否";
+}
+
+function decisionFusionBoolBadgeClass(value) {
+    return value === true ? "green" : "blue";
+}
+
+function decisionFusionBadgeClass(value) {
+    const text = String(value || "");
+
+    if (
+        text.includes("买入")
+        ||
+        text.includes("增强")
+        ||
+        text.includes("提高")
+        ||
+        text.includes("通过")
+        ||
+        text.includes("确认")
+        ||
+        text.includes("buy")
+        ||
+        text.includes("long")
+    ) {
+        return "green";
+    }
+
+    if (
+        text.includes("铺垫")
+        ||
+        text.includes("观察")
+        ||
+        text.includes("等待")
+        ||
+        text.includes("watch")
+        ||
+        text.includes("pending")
+    ) {
+        return "blue";
+    }
+
+    if (
+        text.includes("减仓")
+        ||
+        text.includes("降权")
+        ||
+        text.includes("降低")
+        ||
+        text.includes("谨慎")
+        ||
+        text.includes("风险")
+        ||
+        text.includes("cap")
+    ) {
+        return "amber";
+    }
+
+    if (
+        text.includes("回避")
+        ||
+        text.includes("剔除")
+        ||
+        text.includes("失败")
+        ||
+        text.includes("reject")
+        ||
+        text.includes("avoid")
+    ) {
+        return "red";
+    }
+
+    return "purple";
+}
+
+function decisionFusionExtractPayload(data) {
+    if (
+        data
+        &&
+        data.decision_fusion
+        &&
+        typeof data.decision_fusion === "object"
+    ) {
+        return data.decision_fusion;
+    }
+
+    if (
+        data
+        &&
+        data.fusion
+        &&
+        typeof data.fusion === "object"
+    ) {
+        return data.fusion;
+    }
+
+    if (
+        data
+        &&
+        data.snapshot
+        &&
+        typeof data.snapshot === "object"
+    ) {
+        return data.snapshot;
+    }
+
+    return data || {};
+}
+
+function decisionFusionCandidateRows(payload) {
+    const candidates = [
+        payload.fused_candidates,
+        payload.candidates,
+        payload.candidate_rows,
+        payload.final_candidates,
+        payload.items,
+        payload.rows,
+        payload.symbol_decisions,
+        payload.decisions
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function decisionFusionWeightRows(payload) {
+    const candidates = [
+        payload.strategy_weights,
+        payload.module_weights,
+        payload.weight_allocations,
+        payload.weights,
+        payload.allocation_rows,
+        payload.strategy_allocations,
+        payload.module_allocations
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function decisionFusionRiskRows(payload) {
+    const candidates = [
+        payload.risk_controls,
+        payload.risk_constraints,
+        payload.constraints,
+        payload.risk_notes,
+        payload.warnings
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    return [];
+}
+
+function decisionFusionRecommendationRows(payload) {
+    const candidates = [
+        payload.recommendations,
+        payload.next_actions,
+        payload.review_plan,
+        payload.notes
+    ];
+
+    for (const value of candidates) {
+        if (Array.isArray(value) && value.length) {
+            return value;
+        }
+    }
+
+    if (
+        payload.review_plan
+        &&
+        typeof payload.review_plan === "object"
+        &&
+        !Array.isArray(payload.review_plan)
+    ) {
+        return Object.entries(payload.review_plan).map(([key, value]) => ({
+            name: key,
+            value
+        }));
+    }
+
+    return [];
+}
+
+function decisionFusionSymbol(item) {
+    return (
+        item.symbol
+        ||
+        item.ticker
+        ||
+        item.asset
+        ||
+        "--"
+    );
+}
+
+function decisionFusionAction(item) {
+    return (
+        item.final_action
+        ||
+        item.fused_action
+        ||
+        item.action
+        ||
+        item.decision
+        ||
+        item.recommendation
+        ||
+        "--"
+    );
+}
+
+function decisionFusionScore(item) {
+    return (
+        item.fusion_score
+        ??
+        item.final_score
+        ??
+        item.composite_score
+        ??
+        item.total_score
+        ??
+        item.score
+        ??
+        "--"
+    );
+}
+
+function decisionFusionWeight(item) {
+    return (
+        item.target_weight_pct
+        ??
+        item.suggested_weight_pct
+        ??
+        item.final_weight_pct
+        ??
+        item.weight_pct
+        ??
+        item.target_weight
+        ??
+        item.weight
+        ??
+        "--"
+    );
+}
+
+function decisionFusionReason(item) {
+    const reasons = decisionFusionArray(item.reasons);
+
+    if (reasons.length) {
+        return reasons.join("；");
+    }
+
+    return (
+        item.reason
+        ||
+        item.fusion_reason
+        ||
+        item.explanation
+        ||
+        item.message
+        ||
+        item.note
+        ||
+        "--"
+    );
+}
+
+function decisionFusionRenderEmpty(message) {
+    setText(
+        "decisionFusionMessage",
+        `状态：${message || "等待融合决策层数据"}`
+    );
+
+    setText(
+        "decisionFusionGeneratedAt",
+        "最近生成时间：--"
+    );
+
+    [
+        "decisionFusionCandidateCount",
+        "decisionFusionBuyCount",
+        "decisionFusionWatchCount",
+        "decisionFusionReduceCount",
+        "decisionFusionWeightCount",
+        "decisionFusionRiskCount",
+        "decisionFusionVersion"
+    ].forEach(id => {
+        setText(id, id === "decisionFusionVersion" ? "--" : 0);
+    });
+
+    const summaryBox = document.getElementById("decisionFusionSummaryBox");
+
+    if (summaryBox) {
+        summaryBox.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "等待融合决策层数据。")}
+            </div>
+        `;
+    }
+
+    const candidateTable = document.getElementById("decisionFusionCandidateTable");
+
+    if (candidateTable) {
+        candidateTable.innerHTML = `
+            <tr>
+                <td colspan="10">
+                    ${esc(message || "暂无融合候选。")}
+                </td>
+            </tr>
+        `;
+    }
+
+    const weightTable = document.getElementById("decisionFusionWeightTable");
+
+    if (weightTable) {
+        weightTable.innerHTML = `
+            <tr>
+                <td colspan="8">
+                    ${esc(message || "暂无策略权重。")}
+                </td>
+            </tr>
+        `;
+    }
+
+    const riskBox = document.getElementById("decisionFusionRiskBox");
+
+    if (riskBox) {
+        riskBox.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "暂无融合风控约束。")}
+            </div>
+        `;
+    }
+
+    const recommendationBox = document.getElementById("decisionFusionRecommendationBox");
+
+    if (recommendationBox) {
+        recommendationBox.innerHTML = `
+            <div class="summary-item">
+                ${esc(message || "暂无融合层后续动作。")}
+            </div>
+        `;
+    }
+}
+
+function decisionFusionRenderSummary(payload, data) {
+    const summary = decisionFusionObject(payload.summary);
+    const candidateRows = decisionFusionCandidateRows(payload);
+    const weightRows = decisionFusionWeightRows(payload);
+    const riskRows = decisionFusionRiskRows(payload);
+
+    const buyCount = (
+        summary.buy_count
+        ??
+        summary.positive_count
+        ??
+        candidateRows.filter(item => {
+            return String(decisionFusionAction(item)).includes("买入");
+        }).length
+    );
+
+    const watchCount = (
+        summary.watch_count
+        ??
+        summary.prepare_count
+        ??
+        candidateRows.filter(item => {
+            const action = String(decisionFusionAction(item));
+            return action.includes("观察") || action.includes("铺垫") || action.includes("等待");
+        }).length
+    );
+
+    const reduceCount = (
+        summary.reduce_count
+        ??
+        summary.downgrade_count
+        ??
+        candidateRows.filter(item => {
+            const action = String(decisionFusionAction(item));
+            return action.includes("减仓") || action.includes("降权") || action.includes("回避");
+        }).length
+    );
+
+    setText(
+        "decisionFusionMessage",
+        `状态：${payload.message || data.message || "融合决策层读取成功"}`
+        + ` ｜ 来源：${data.from_cache ? "缓存" : "实时生成"}`
+        + ` ｜ 候选 ${summary.candidate_count ?? candidateRows.length}`
+        + ` ｜ 权重 ${summary.weight_count ?? weightRows.length}`
+        + ` ｜ 风控 ${summary.risk_count ?? riskRows.length}`
+    );
+
+    setText(
+        "decisionFusionGeneratedAt",
+        `最近生成时间：${friendlyTime(payload.generated_at || data.generated_at, "--")}`
+    );
+
+    setText(
+        "decisionFusionCandidateCount",
+        summary.candidate_count ?? candidateRows.length
+    );
+
+    setText(
+        "decisionFusionBuyCount",
+        buyCount
+    );
+
+    setText(
+        "decisionFusionWatchCount",
+        watchCount
+    );
+
+    setText(
+        "decisionFusionReduceCount",
+        reduceCount
+    );
+
+    setText(
+        "decisionFusionWeightCount",
+        summary.weight_count ?? weightRows.length
+    );
+
+    setText(
+        "decisionFusionRiskCount",
+        summary.risk_count ?? riskRows.length
+    );
+
+    setText(
+        "decisionFusionVersion",
+        payload.module_version || data.module_version || "--"
+    );
+
+    const summaryBox = document.getElementById("decisionFusionSummaryBox");
+
+    if (summaryBox) {
+        const lines = decisionFusionArray(
+            payload.summary_lines
+            ||
+            summary.summary_lines
+            ||
+            payload.brief_lines
+        );
+
+        summaryBox.innerHTML = "";
+
+        if (payload.daily_brief || payload.brief) {
+            summaryBox.innerHTML += `
+                <div class="summary-item">
+                    ${esc(payload.daily_brief || payload.brief)}
+                </div>
+            `;
+        }
+
+        if (lines.length) {
+            lines.slice(0, 8).forEach(item => {
+                summaryBox.innerHTML += `
+                    <div class="summary-item">
+                        ${esc(item)}
+                    </div>
+                `;
+            });
+        }
+
+        if (!summaryBox.innerHTML.trim()) {
+            summaryBox.innerHTML = `
+                <div class="summary-item">
+                    融合层用于把 Alpha、策略模块、相关性、组合权重和风控约束合并成最终研究模拟动作，不执行真实交易。
+                </div>
+            `;
+        }
+    }
+}
+
+function decisionFusionRenderCandidateTable(payload) {
+    const table = document.getElementById("decisionFusionCandidateTable");
+
+    if (!table) {
+        return;
+    }
+
+    const rows = decisionFusionCandidateRows(payload);
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="10">
+                    当前暂无融合候选。等待 Alpha 筛选、策略模块、相关性和组合约束继续积累。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 120).forEach(item => {
+        const action = decisionFusionAction(item);
+        const score = decisionFusionScore(item);
+        const weight = decisionFusionWeight(item);
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(decisionFusionSymbol(item))}</strong>
+                </td>
+
+                <td>
+                    <span class="badge ${decisionFusionBadgeClass(action)}">
+                        ${esc(action)}
+                    </span>
+                </td>
+
+                <td>
+                    <strong>${esc(decisionFusionNumberText(score, 2))}</strong>
+                </td>
+
+                <td>
+                    ${esc(item.theme_name || item.major_theme_name || item.sector_name || "--")}
+                </td>
+
+                <td>
+                    ${esc(item.strategy_module || item.module_id || item.module_name || "--")}
+                </td>
+
+                <td>
+                    ${esc(decisionFusionNumberText(item.alpha_score ?? item.internal_alpha_score, 2))}
+                </td>
+
+                <td>
+                    ${esc(decisionFusionNumberText(item.correlation_adjustment ?? item.correlation_score, 2))}
+                </td>
+
+                <td>
+                    ${esc(decisionFusionNumberText(item.risk_adjustment ?? item.risk_score, 2))}
+                </td>
+
+                <td>
+                    <strong>${esc(decisionFusionPctText(weight))}</strong>
+                </td>
+
+                <td class="expr">
+                    ${esc(decisionFusionReason(item))}
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function decisionFusionModuleName(item) {
+    return (
+        item.module_name
+        ||
+        item.strategy_module
+        ||
+        item.module_id
+        ||
+        item.name
+        ||
+        "--"
+    );
+}
+
+function decisionFusionRenderWeightTable(payload) {
+    const table = document.getElementById("decisionFusionWeightTable");
+
+    if (!table) {
+        return;
+    }
+
+    const rows = decisionFusionWeightRows(payload);
+
+    table.innerHTML = "";
+
+    if (!rows.length) {
+        table.innerHTML = `
+            <tr>
+                <td colspan="8">
+                    当前暂无策略权重。可能是策略模块尚未通过相关性 / forward test / 风险约束。
+                </td>
+            </tr>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 100).forEach(item => {
+        const status = item.status || item.weight_status || item.decision || "--";
+
+        table.innerHTML += `
+            <tr>
+                <td>
+                    <strong>${esc(decisionFusionModuleName(item))}</strong>
+                    <div class="muted-text">
+                        ${esc(item.module_id || item.id || "--")}
+                    </div>
+                </td>
+
+                <td>
+                    <span class="badge ${decisionFusionBadgeClass(status)}">
+                        ${esc(status)}
+                    </span>
+                </td>
+
+                <td>
+                    ${esc(decisionFusionPctText(item.raw_weight_pct ?? item.raw_weight))}
+                </td>
+
+                <td>
+                    ${esc(decisionFusionPctText(item.correlation_adjusted_weight_pct ?? item.adjusted_weight_pct))}
+                </td>
+
+                <td>
+                    <strong>${esc(decisionFusionPctText(item.final_weight_pct ?? item.target_weight_pct ?? item.weight_pct ?? item.weight))}</strong>
+                </td>
+
+                <td>
+                    ${esc(decisionFusionPctText(item.max_weight_pct ?? item.weight_cap_pct ?? item.cap))}
+                </td>
+
+                <td>
+                    ${esc(decisionFusionNumberText(item.quality_score ?? item.score, 2))}
+                </td>
+
+                <td class="expr">
+                    ${esc(item.reason || item.weight_reason || item.portfolio_role || "--")}
+                </td>
+            </tr>
+        `;
+    });
+}
+
+function decisionFusionRenderRiskBox(payload) {
+    const target = document.getElementById("decisionFusionRiskBox");
+
+    if (!target) {
+        return;
+    }
+
+    const rows = decisionFusionRiskRows(payload);
+
+    target.innerHTML = "";
+
+    if (!rows.length) {
+        target.innerHTML = `
+            <div class="summary-item">
+                当前暂无额外融合层风控约束。仍需以组合仓位、单股上限、主题集中度和相关性约束为准。
+            </div>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 12).forEach(item => {
+        if (typeof item === "string") {
+            target.innerHTML += `
+                <div class="summary-item">
+                    ${esc(item)}
+                </div>
+            `;
+            return;
+        }
+
+        target.innerHTML += `
+            <div class="summary-item">
+                <strong>${esc(item.name || item.type || item.constraint || "--")}</strong>
+                ：${esc(item.value || item.message || item.reason || "--")}
+                <div class="muted-text">
+                    ${esc(item.action || item.effect || item.note || "")}
+                </div>
+            </div>
+        `;
+    });
+}
+
+function decisionFusionRenderRecommendationBox(payload) {
+    const target = document.getElementById("decisionFusionRecommendationBox");
+
+    if (!target) {
+        return;
+    }
+
+    const rows = decisionFusionRecommendationRows(payload);
+
+    target.innerHTML = "";
+
+    if (!rows.length) {
+        target.innerHTML = `
+            <div class="summary-item">
+                下一步：继续积累 Alpha forward test、策略模块相关性样本和组合回撤记录，再让融合层从“结构约束”逐步升级到“收益验证约束”。
+            </div>
+        `;
+
+        return;
+    }
+
+    rows.slice(0, 12).forEach(item => {
+        if (typeof item === "string") {
+            target.innerHTML += `
+                <div class="summary-item">
+                    ${esc(item)}
+                </div>
+            `;
+            return;
+        }
+
+        target.innerHTML += `
+            <div class="summary-item">
+                <strong>${esc(item.name || item.key || item.title || "--")}</strong>
+                ：${esc(item.value || item.message || item.reason || item.action || "--")}
+            </div>
+        `;
+    });
+}
+
+function renderDecisionFusion(data) {
+    const panelExists = document.getElementById("decisionFusionMessage");
+
+    if (!panelExists) {
+        return;
+    }
+
+    if (!data || data.ok === false) {
+        decisionFusionRenderEmpty(
+            data?.message || "读取融合决策层失败。"
+        );
+
+        return;
+    }
+
+    const payload = decisionFusionExtractPayload(data);
+
+    if (
+        !payload
+        ||
+        payload.ok === false
+        ||
+        Object.keys(payload).length === 0
+    ) {
+        decisionFusionRenderEmpty(
+            payload?.message || data.message || "融合决策层返回为空。"
+        );
+
+        return;
+    }
+
+    decisionFusionRenderSummary(payload, data);
+    decisionFusionRenderCandidateTable(payload);
+    decisionFusionRenderWeightTable(payload);
+    decisionFusionRenderRiskBox(payload);
+    decisionFusionRenderRecommendationBox(payload);
+}
+
+async function loadDecisionFusion() {
+    const data = await fetchJsonSingleFlight(
+        "/api/decision-fusion/latest",
+        {
+            timeoutMs: 90000
+        }
+    );
+
+    renderDecisionFusion(data);
+}
+
+async function refreshDecisionFusion() {
+    await runAdminAction("/api/decision-fusion/refresh", async () => {
+        const data = await fetchAdminJson(
+            "/api/decision-fusion/refresh",
+            {
+                method: "POST",
+                timeoutMs: 180000
+            }
+        );
+
+        alert(data.message || "融合决策层刷新请求已完成");
+
+        renderDecisionFusion(data);
+
+        return data;
+    });
+}
+
+function bindDecisionFusionButtons() {
+    const readButton = document.getElementById("decisionFusionReadButton");
+
+    if (
+        readButton
+        &&
+        readButton.dataset.decisionFusionBound !== "true"
+    ) {
+        readButton.addEventListener("click", () => {
+            loadDecisionFusion().catch(error => {
+                console.error("融合决策层读取异常：", error);
+            });
+        });
+
+        readButton.dataset.decisionFusionBound = "true";
+    }
+
+    const refreshButton = document.getElementById("decisionFusionRefreshButton");
+
+    if (
+        refreshButton
+        &&
+        refreshButton.dataset.decisionFusionBound !== "true"
+    ) {
+        refreshButton.addEventListener("click", () => {
+            refreshDecisionFusion().catch(error => {
+                console.error("融合决策层刷新异常：", error);
+            });
+        });
+
+        refreshButton.dataset.decisionFusionBound = "true";
+    }
+}
+
+const showViewBeforeDecisionFusion = showView;
+
+showView = function(name, element) {
+    showViewBeforeDecisionFusion(name, element);
+
+    if (name === "decision-fusion") {
+        bindDecisionFusionButtons();
+
+        loadDecisionFusion().catch(error => {
+            console.error("融合决策层加载异常：", error);
+        });
+    }
+};
+
+window.addEventListener("DOMContentLoaded", () => {
+    bindDecisionFusionButtons();
+
+    loadDecisionFusion().catch(error => {
+        console.error("融合决策层初始化异常：", error);
+    });
+
+    scheduleSafeInterval(loadDecisionFusion, 180000);
+});
+/* === YAOHENG_DECISION_FUSION_UI_END === */
