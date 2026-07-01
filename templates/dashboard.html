@@ -138,8 +138,12 @@
             >
 
                 <summary class="nav-group-title">
-                    Alpha 研究
+                    研究所
                 </summary>
+
+                <div class="nav-subtitle">
+                    Alpha 研究
+                </div>
 
                 <div
                     class="menu-item nav-subitem"
@@ -153,22 +157,6 @@
                     onclick="showView('research-foundation', this)"
                 >
                     研究基础设施
-                </div>
-
-
-                <div
-                    class="menu-item nav-subitem"
-                    onclick="showView('strategy-modules', this)"
-                >
-                    策略模块
-                </div>
-
-
-                <div
-                    class="menu-item nav-subitem"
-                    onclick="showView('module-correlation', this)"
-                >
-                    模块相关性
                 </div>
 
                 <div
@@ -211,6 +199,32 @@
                     onclick="showView('dispatcher', this)"
                 >
                     simulation 队列
+                </div>
+
+
+                <div class="nav-subtitle">
+                    组合研究
+                </div>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('strategy-modules', this)"
+                >
+                    策略模块
+                </div>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('module-correlation', this)"
+                >
+                    模块相关性
+                </div>
+
+                <div
+                    class="menu-item nav-subitem"
+                    onclick="showView('decision-fusion', this)"
+                >
+                    融合决策层
                 </div>
 
             </details>
@@ -3023,62 +3037,6 @@
         </div>
 
 
-            <section class="panel">
-
-                <h2>
-                    全部模块相关性状态
-                </h2>
-
-                <div class="table-wrap">
-
-                    <table>
-
-                        <thead>
-
-                            <tr>
-                                <th>模块 ID</th>
-                                <th>模块名称</th>
-                                <th>类别</th>
-                                <th>状态</th>
-                                <th>收益来源</th>
-                                <th>主题暴露</th>
-                                <th>风险标签</th>
-                                <th>组合用途</th>
-                            </tr>
-
-                        </thead>
-
-                        <tbody id="moduleCorrelationModuleTable">
-                        </tbody>
-
-                    </table>
-
-                </div>
-
-            </section>
-
-
-            <section class="panel">
-
-                <h2>
-                    相关性详情
-                </h2>
-
-                <div
-                    class="summary-box"
-                    id="moduleCorrelationDetailBox"
-                >
-
-                    <div class="summary-item">
-                        点击模块或刷新后，这里展示模块相关性解释、降权原因和组合衔接方式。
-                    </div>
-
-                </div>
-
-            </section>
-
-
-
         <!-- ============================================== -->
         <!-- Alpha 筛选台 -->
         <!-- ============================================== -->
@@ -3874,6 +3832,245 @@
 
                     <div class="summary-item">
                         等待相关性建议。
+                    </div>
+
+                </div>
+
+            </section>
+
+        </div>
+
+
+        <!-- ============================================== -->
+        <!-- 融合决策层 -->
+        <!-- ============================================== -->
+
+        <div
+            id="view-decision-fusion"
+            class="view"
+        >
+
+            <section class="panel">
+
+                <div class="decision-header">
+
+                    <div>
+
+                        <h2>
+                            融合决策层
+                        </h2>
+
+                        <p id="decisionFusionMessage">
+                            状态：等待加载
+                        </p>
+
+                        <p
+                            id="decisionFusionGeneratedAt"
+                            class="research-note"
+                        >
+                            最近生成时间：--
+                        </p>
+
+                    </div>
+
+                    <div>
+
+                        <button
+                            id="decisionFusionReadButton"
+                            class="gray"
+                            type="button"
+                        >
+                            读取最新融合结果
+                        </button>
+
+                        <button
+                            id="decisionFusionRefreshButton"
+                            class="purple"
+                            type="button"
+                        >
+                            刷新融合决策层
+                        </button>
+
+                    </div>
+
+                </div>
+
+                <p class="research-note">
+                    融合决策层属于研究所里的组合研究模块。它不是最终每日决策单，也不是买入信号，而是把 Alpha 候选、策略模块、模块相关性和组合约束合成为更稳健的组合级输入，供后续投研决策和模拟系统调用。
+                </p>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>候选总数</p>
+                    <h2 id="decisionFusionCandidateCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>高置信候选</p>
+                    <h2 id="decisionFusionHighConfidenceCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>被相关性约束</p>
+                    <h2 id="decisionFusionBlockedCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>建议权重总和</p>
+                    <h2 id="decisionFusionWeightTotal">--</h2>
+                </div>
+
+            </section>
+
+
+            <section class="cards">
+
+                <div class="card">
+                    <p>Alpha 候选</p>
+                    <h2 id="decisionFusionAlphaCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>策略模块候选</p>
+                    <h2 id="decisionFusionStrategyModuleCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>数据源数量</p>
+                    <h2 id="decisionFusionSourceReadyCount">0</h2>
+                </div>
+
+                <div class="card">
+                    <p>融合版本</p>
+                    <h2
+                        id="decisionFusionVersion"
+                        class="medium-card-value"
+                    >
+                        --
+                    </h2>
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    融合层解释
+                </h2>
+
+                <p class="research-note">
+                    现阶段融合层采用“分桶 + 风险门槛 + 相关性降权”的方式，不再只依赖单一综合分。高分但数据不足、相关性过高或缺少验证的候选，会被放入观察或低权重桶，而不是直接影响最终决策。
+                </p>
+
+                <div
+                    class="summary-box"
+                    id="decisionFusionSummaryBox"
+                >
+
+                    <div class="summary-item">
+                        等待融合决策层结果。
+                    </div>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    融合候选列表
+                </h2>
+
+                <p class="research-note">
+                    这里展示融合层认为可以进入后续投研决策或模拟组合观察的候选。重点看候选类型、融合桶、置信度、建议权重、相关性约束和验证状态。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>候选 ID</th>
+                                <th>名称</th>
+                                <th>类型</th>
+                                <th>融合桶</th>
+                                <th>置信度</th>
+                                <th>融合分</th>
+                                <th>建议权重</th>
+                                <th>相关性约束</th>
+                                <th>验证状态</th>
+                                <th>说明</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="decisionFusionCandidateTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    权重与风控约束
+                </h2>
+
+                <p class="research-note">
+                    这里展示融合层输出的权重约束。后续模拟系统长期回测时，应读取这些约束，而不是直接读取单个 Alpha 分数。
+                </p>
+
+                <div class="table-wrap">
+
+                    <table>
+
+                        <thead>
+
+                            <tr>
+                                <th>对象</th>
+                                <th>对象类型</th>
+                                <th>建议权重</th>
+                                <th>最大权重</th>
+                                <th>触发约束</th>
+                                <th>原因</th>
+                            </tr>
+
+                        </thead>
+
+                        <tbody id="decisionFusionWeightTable">
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </section>
+
+
+            <section class="panel">
+
+                <h2>
+                    数据缺口与下一步</h2>
+
+                <div
+                    class="summary-box"
+                    id="decisionFusionGapBox"
+                >
+
+                    <div class="summary-item">
+                        等待融合层数据缺口。
                     </div>
 
                 </div>
@@ -5049,7 +5246,7 @@
 </div>
 
 
-<script src="/static/dashboard.js?v=20260629-module-correlation"></script>
+<script src="/static/dashboard.js?v=20260701-decision-fusion"></script>
 
 </body>
 
